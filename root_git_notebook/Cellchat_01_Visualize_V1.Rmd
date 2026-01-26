@@ -1,0 +1,1382 @@
+# Tutorial
+
+单细胞分析之细胞交互-3：CellChat <https://www.jianshu.com/p/b3d26ac51c5a>
+
+单细胞实战之cellchat——入门到进阶(高级篇1） <https://zhuanlan.zhihu.com/p/1894789522887250489>
+
+绝对干货： 一篇代码搞定Cellchat细胞通讯所有可视化 <https://zhuanlan.zhihu.com/p/5310213921>
+
+细胞通讯分析【二】——CellChat分析结果可视化 <https://www.jianshu.com/p/cf79a2b7703b>
+
+# Note:
+
+if doing comparison like c(4,3) the first one is the experiment group
+
+if want to store fig side by side then need to output to pdf manually
+
+# Introduction
+
+This **R Markdown** document provides a **comprehensive guide** for visualizing and comparing **signaling pathways** and **interactions** within a **CellChat** object across various **treatment conditions**. The document walks through a series of steps to generate visualizations such as **bar plots**, **circle plots**, **heatmaps**, **bubble plots**, and **chord diagrams** to explore the cell-cell communication and pathway activity in different conditions.
+
+Each of the generated plots is systematically saved into **designated subfolders** (e.g., `plots_barplot`,`plots_heatmap`), ensuring **organized storage** and easy access for further analysis and review.
+
+By following this workflow, you will be able to assess and compare the differences in **cellular interactions**, **communication networks**, and **signaling pathway activities** in conditions like **RT_PD1** and **RT_Bi_PD1**. This analysis provides insights into how specific treatments influence cell signaling dynamics in your dataset.
+
+# Note 
+
+## CellChat plots that **require a single specific signaling pathway**
+
+* **Hierarchy plots** (`layout = "hierarchy"`)
+  → Require one coherent ligand–receptor signaling system to interpret directionality.
+
+* **Pathway-specific network plots** (`netVisual_aggregate(signaling = "X")`)
+  → Visualize interactions from one signaling pathway only.
+
+* **Pathway-specific receiver/sender–focused plots** (`vertex.receiver`)
+  → Positioning depends on a single pathway’s signaling flow.
+
+* **Ligand–receptor contribution plots** (`netAnalysis_contribution`)
+  → Decompose one pathway into its driving ligand–receptor pairs.
+
+* **Pathway-restricted bubble plots** (`netVisual_bubble(signaling = "X")`)
+  → Interpretation is clearest when restricted to one pathway.
+
+---
+
+## CellChat plots that **work with all pathways combined**
+
+* **Global communication circle plots** (`netVisual_circle(obj@net$weight)`)
+* **Differential interaction plots** (`netVisual_diffInteraction`)
+* **Interaction summary barplots** (`compareInteractions`)
+* **Network ranking plots** (`rankNet`)
+* **Signaling role scatter plots** (after `netAnalysis_computeCentrality`)
+* **Global ligand–receptor bubble plots**
+
+---
+
+## Key rule (one line)
+
+* **Pathway-level plots = mechanism-focused**
+* **Global plots = system-level communication**
+
+
+#Setup
+```{r}
+# Check for the directory should the same as where this notebook at
+getwd()
+
+```
+## Load the packages
+
+```{r}
+required_pkgs <- c(
+  "Seurat", "dplyr", "tidyr", "tibble",
+  "CellChat", "future",
+  "ggplot2", "patchwork", "pheatmap",
+  "ComplexHeatmap", "circlize",
+  "uwot", "NMF", "ggalluvial",
+  "scales", "grid", "gridExtra"
+)
+
+missing_pkgs <- required_pkgs[!sapply(required_pkgs, requireNamespace, quietly = TRUE)]
+
+if (length(missing_pkgs) > 0) {
+  stop("Missing required packages: ", paste(missing_pkgs, collapse = ", "))
+}
+
+invisible(lapply(required_pkgs, library, character.only = TRUE))
+
+```
+
+## Load the Rdata of cellchat list generate before
+
+```{r}
+load("/mnt/home/lixuehan/Sce_Project/GJ24541/V3_Analysis/09_Cellchat/06_NK_EX_T_MACRO/All_Analysis_Objects.RData")
+
+```
+
+## Output subfolders
+
+```{r}
+
+plot_dirs <- list(
+  barplot  = "plots_barplot",
+  circle   = "plots_circle",
+  heatmap  = "plots_heatmap",
+  bubble   = "plots_bubble",
+  chord    = "plots_chord",
+  dotplot = "plots_dotplot",
+  hierarchy_plot = "plots_hierarchy",
+  pattern_plot ="plots_pattern"
+)
+for (d in plot_dirs) if (!dir.exists(d)) dir.create(d)
+
+```
+
+## Define Treatment Colors (The order is important)
+
+```{r}
+# Define colors for the different treatments
+
+treatment_colors <- c(
+"NC"        = "#84c3b7",
+"Bi_PD1"    = "pink",
+"RT_PD1"    = "skyblue",
+"RT_Bi_PD1" = "#f57c6e"
+)
+
+```
+
+## Run netAnalysis_computeCentrality()
+```{r}
+library(future)
+
+set.seed(123)
+plan(multisession, workers = 4)
+options(future.seed = TRUE)
+
+cellchat_list <- lapply(cellchat_list, function(obj) {
+  netAnalysis_computeCentrality(obj)
+})
+
+
+```
+
+## Merge the cellchat list the order is important
+
+```{r}
+# Assuming `cellchat_list` contains your individual CellChat objects for each condition
+# Merging all CellChat objects into one merged object
+cellchat.merged <- mergeCellChat(cellchat_list, add.names = names(cellchat_list))
+
+# Check merged object
+print(unique(cellchat.merged@meta$datasets))  # Verify it contains all datasets like "NC", "Bi_PD1", "RT_PD1", "RT_Bi_PD1"
+
+```
+
+# Change the order 
+```{r}
+# Define desired order
+dataset_order <- c("NC", "Bi_PD1", "RT_PD1", "RT_Bi_PD1")
+cellchat_list <- cellchat_list[dataset_order]
+names(cellchat_list)
+```
+
+```{r}
+names(cellchat_list)
+# "NC" "Bi_PD1" "RT_PD1" "RT_Bi_PD1"
+
+levels(cellchat.merged@meta$datasets)
+# "NC" "Bi_PD1" "RT_PD1" "RT_Bi_PD1"
+
+```
+
+```{r}
+# Reorder datasets factor
+cellchat.merged@meta$datasets <- factor(
+  cellchat.merged@meta$datasets,
+  levels = dataset_order
+)
+
+# Sanity check
+levels(cellchat.merged@meta$datasets)
+
+```
+# Check if the order is correct 
+```{r}
+# Run this to check the treatment order 
+gg1 <- compareInteractions(
+  cellchat.merged,
+  show.legend = FALSE,
+  group = names(cellchat_list),
+  measure = "count",
+  color.use = treatment_colors
+) +
+  ggtitle("A) Number of Significant Interactions")
+
+
+gg1
+
+```
+
+## Get cell types directly from your CellChat object
+
+```{r}
+data.frame(
+  index = seq_along(levels(cellchat_list$NC@idents)),
+  cell_type = levels(cellchat_list$NC@idents)
+)
+
+```
+
+# Check the Structure of the object
+
+## Cellchat list:
+
+```{r}
+# 
+# cellchat <- cellchat_list[["RT_Bi_PD1"]]   # or "NC", "Bi_PD1", etc.
+# 
+# ## Number of significant interactions between each cell-type pair
+# cellchat@net$count
+# 
+# ## Total communication strength (sum of probs) between each cell-type pair
+# cellchat@net$weight
+# 
+# ## dim and names:
+# dim(cellchat@net$count)
+# dimnames(cellchat@net$count)
+
+```
+
+```{r}
+# # 2.1 Cell types used in each CellChat object
+# lapply(cellchat_list, function(x) {
+#   list(
+#     cell_types = levels(x@idents),
+#     n_cell_types = length(levels(x@idents))
+#   )
+# })
+
+# # 2.2 Number of interactions (count matrix) per condition
+# interaction_counts <- lapply(cellchat_list, function(x) x@net$count)
+# 
+# # Show dimension and a small preview for each
+# lapply(interaction_counts, function(mat) {
+#   list(
+#     dim = dim(mat),
+#     dimnames = dimnames(mat)
+#   )
+# })
+# 
+# # Optional: total number of interactions per condition
+# total_interactions <- sapply(cellchat_list, function(x) sum(x@net$count))
+# total_interactions
+# 
+# # If dimensions are e.g. 5 x 5, you have 5 cell types (Tumor, Macrophages, CAF, T cells, Fibroblasts).
+
+```
+
+```{r}
+# Get the 
+head(cellchat_list$RT_Bi_PD1@net$LRs)
+```
+
+```{r}
+head(cellchat_list$RT_Bi_PD1@netP,1)
+```
+
+## Merged cellchat:
+
+**Why some analyses require the merged object** Now the key bit: many of CellChat’s “comparison” functions are written to expect exactly one merged object, not a list.
+
+# Checking Pathways and LR
+
+```{r}
+lapply(cellchat_list, function(x) x@netP$pathways)
+
+```
+
+
+## Common Pathways
+
+```{r}
+common_pathways <- Reduce(intersect, lapply(cellchat_list, function(x) x@netP$pathways))
+common_pathways
+```
+
+## Unique Pathways
+
+```{r}
+specific_pathways <- lapply(names(cellchat_list), function(name) {
+  setdiff(cellchat_list[[name]]@netP$pathways,
+          unlist(lapply(cellchat_list[names(cellchat_list) != name], function(x) x@netP$pathways)))
+})
+names(specific_pathways) <- names(cellchat_list)
+
+specific_pathways
+
+
+```
+
+# Plotting
+
+
+
+## Dotplot
+
+### Functional relate to gene: Identifying and Visualizing Conserved and Context-Specific Signaling Pathways
+
+```{r}
+# Load necessary package
+library(uwot)
+
+# Step 1: Compute pairwise signaling network similarity based on functional similarity
+# CellChat will compute the pairwise similarity of signaling networks between conditions (NC, Bi_PD1, RT_PD1, RT_Bi_PD1)
+cellchat <- computeNetSimilarityPairwise(cellchat.merged, type = "functional")
+
+# Step 2: Perform manifold learning (UMAP) for the signaling networks
+# We will use the 'uwot' package for dimensionality reduction (UMAP)
+cellchat <- netEmbedding(cellchat, type = "functional", umap.method = 'uwot')
+
+# Step 3: Perform clustering based on functional similarity of signaling networks
+cellchat <- netClustering(cellchat, type = "functional")
+
+# Step 4: Visualization of the functional similarity of signaling networks using UMAP
+# This will visualize the relative similarity of signaling pathways across conditions in a 2D space
+
+# Define the output file path for the plot
+output_file <- file.path("plots_dotplot", "UMAP_functional_similarity.pdf")
+
+# Save the UMAP plot to a PDF inside the 'plots_functional' subfolder
+pdf(output_file, width = 12, height = 8)
+netVisual_embeddingPairwise(cellchat, type = "functional", label.size = 3.5)
+dev.off()
+
+# Confirm the file path where the plot was saved
+print(paste("Plot saved to:", output_file))
+
+```
+
+### Scatterplot: Comparing Outgoing and Incoming Interactions
+
+In this section, we are using scatter plots to compare the **outgoing** and **incoming** interaction strengths between cell populations across different treatment conditions. We will visualize the major sources and targets in **2D space**, allowing for easy identification of the cell populations with significant changes in sending or receiving signals.
+
+```{r}
+# Compare the major sources and targets in 2D space
+# This code compares outgoing and incoming interaction strengths across different datasets (conditions)
+
+# Get the total number of interactions (outgoing and incoming) for each condition
+num.link <- sapply(cellchat_list, function(x) {
+  rowSums(x@net$count) + colSums(x@net$count) - diag(x@net$count)
+})
+
+# Set the range of weights for consistent dot sizes across the plots
+weight.MinMax <- c(min(num.link), max(num.link)) # This will control the dot size
+
+# List to store the scatter plots
+gg <- list()
+
+# Loop through each CellChat object (condition) to generate the scatter plots for signaling role analysis
+for (i in 1:length(cellchat_list)) {
+  gg[[i]] <- netAnalysis_signalingRole_scatter(
+    cellchat_list[[i]],              # CellChat object for the specific condition
+    title = names(cellchat_list)[i], # Title with the name of the condition
+    weight.MinMax = weight.MinMax    # Weight range for dot size consistency
+  )
+}
+
+# Define the output file path to save the PDF plot
+output_file <- file.path("plots_dotplot", "signaling_role_analysis_comparison.pdf")
+
+# Save the plots to a PDF with a specified size
+pdf(output_file, width = 12, height = 8)
+
+# Combine all the scatter plots side by side for easy comparison
+patchwork::wrap_plots(plots = gg)
+
+# Close the PDF device
+dev.off()
+
+# Confirm the file path where the plot was saved
+print(paste("Plot saved to:", output_file))
+```
+
+### Plotting Signaling Changes for Different Cell Types
+
+This section generates scatter plots showing the signaling changes between `RT_PD1` and `RT_Bi_PD1` for different cell types, excluding the **MIF** signaling pathway (just for example). The plots are saved in the **`plots_compare`** subfolder.
+
+```{r}
+# Extract unique cell types from the 'cell_type' slot in the CellChat object
+cell_types <- unique(cellchat.merged@meta$cell_type)
+
+# Generate scatter plots for each cell type, but skip those with no data
+gg_list <- list()  # List to store the plots
+
+for (cell_type in cell_types) {
+  if (sum(cellchat.merged@meta$cell_type == cell_type) > 0) {
+    gg_list[[as.character(cell_type)]] <- netAnalysis_signalingChanges_scatter(
+      cellchat.merged,            # Using the merged CellChat object
+      idents.use = cell_type,     # Current cell type
+      comparison = c(4,3),       # Compare RT_PD1 (3) and RT_Bi_PD1 (4)
+      signaling.exclude = "MIF"   # Exclude MIF signaling pathway
+    )
+  } else {
+    message(paste("No data for", cell_type, "- skipping plot"))
+  }
+}
+
+# Check if gg_list is empty
+if (length(gg_list) == 0) {
+  stop("No valid plots were generated. Please check your CellChat object and the parameters used.")
+}
+
+# Define the output file path (dotplot subfolder)
+output_file <- file.path(plot_dirs$dotplot, "signaling_changes_comparison_all_cell_types.pdf")
+
+# Open a single PDF and print each ggplot on its own page
+pdf(output_file, width = 8, height = 10)
+
+for (nm in names(gg_list)) {
+  print(gg_list[[nm]])
+}
+
+dev.off()
+
+cat("Plot saved to:", output_file, "\n")
+
+```
+
+## Barplot
+
+### Ligand-receptor pairs contribution to signaling pathways
+
+use it when you what to discover a certain pathway further
+
+```{r}
+# ligand-receptor
+pathways.show <-"SPP1"
+cond <- "RT_Bi_PD1"
+obj <- cellchat_list[[cond]]
+# 计算配-受体对信号通路的贡献并可视化
+netAnalysis_contribution(obj, signaling = pathways.show)
+
+outdir <- plot_dirs$barplot
+
+
+file.path(outdir,cond, "EnrichedLR")
+# 可视化由单个配体-受体对介导的细胞间通讯
+pairLR <- extractEnrichedLR(obj, signaling = pathways.show,
+                            geneLR.return = FALSE)
+
+pairLR
+# interaction_name
+# 1        SPP1_CD44
+# 2 SPP1_ITGAV_ITGB1
+# 3 SPP1_ITGAV_ITGB5
+# 4 SPP1_ITGA4_ITGB1
+# 5 SPP1_ITGA5_ITGB1
+LR.show <- pairLR[1,] # show the first ligand-receptor pair
+
+LR.show
+# [1] "SPP1_CD44"
+# so in the anlysis of SPP1 could more focus on Spp1-Cd44
+
+```
+
+### Sum Interactions Between Treatments
+
+Explanation: This comparison shows the differences in the number and strength of cell-cell communication interactions between the four treatments.
+
+```{r}
+p <- compareInteractions(cellchat.merged, measure = "count")
+names(p$data)
+
+```
+
+```{r}
+# Compare the number and strength of interactions between the four treatment conditions
+
+gg1 <- compareInteractions(
+  cellchat.merged,
+  show.legend = FALSE,
+  group = dataset_order,
+  measure = "count",
+  color.use = treatment_colors
+) +
+  ggtitle("A) Number of Significant Interactions")
+
+gg2 <- compareInteractions(
+  cellchat.merged,
+  show.legend = FALSE,
+  group = dataset_order,
+  measure = "weight",
+  color.use = treatment_colors
+) +
+  ggtitle("B) Interaction Strength")
+
+
+# Save combined plot for interactions comparison
+
+pdf(file.path(plot_dirs$barplot, "compare_interactions_barplot.pdf"),
+width = 8, height = 6)
+gg1 + gg2
+dev.off()
+
+```
+
+### RankNet
+
+Explanation: This plot compares the rank of communication networks across the four conditions (NC, Bi_PD1, RT_PD1, RT_Bi_PD1), showing how each treatment modulates signaling pathways.
+
+```{r}
+# Generate the rankNet comparison bar plot for all treatment conditions
+
+p_rank <- rankNet(
+cellchat.merged,
+mode = "comparison",
+stacked = TRUE,
+comparison = c(1,2,3,4),
+color.use = treatment_colors
+)
+
+# Save the bar plot
+
+pdf(file.path(plot_dirs$barplot, "rankNet_comparison_4types.pdf"), width = 6, height = 6)
+p_rank
+dev.off()
+
+```
+
+## Heatmap
+
+### Cell-Cell Interaction Counts: RT_Bi_PD1 vs RT_PD1
+
+```{r}
+# Check unique values in the 'datasets' column
+unique(cellchat.merged@meta$datasets)
+
+# # Check the structure of the merged CellChat object
+# str(cellchat.merged)
+# 
+# # Check the available slots in cellchat.merged
+# slotNames(cellchat.merged)
+# 
+# # Check the contents of the 'net' slot
+# str(cellchat.merged@net)
+
+# Extract count data for RT_PD1
+rt_pd1_count <- cellchat.merged@net$RT_PD1$count
+
+# Extract count data for RT_Bi_PD1
+rt_bi_pd1_count <- cellchat.merged@net$RT_Bi_PD1$count
+
+# Compute the ratio between the two conditions (RT_Bi_PD1 / RT_PD1)
+ratio_count <- rt_bi_pd1_count / rt_pd1_count
+
+# Define the output file path to save the plot in the "compare" subfolder
+output_file <- file.path(plot_dirs$heatmap, "interaction_counts_comparison_RT_Bi_PD1_vs_RT_PD1.pdf")
+
+# Open the PDF device to save the plot
+pdf(output_file, width = 10, height = 8)
+
+
+ratio_count_clean <- ratio_count
+ratio_count_clean[!is.finite(ratio_count_clean)] <- NA
+
+# Plot the heatmap
+pheatmap(ratio_count_clean, 
+         cluster_rows = TRUE, 
+         cluster_cols = TRUE, 
+         display_numbers = FALSE, 
+         main = "Comparison of Interaction Counts: RT_Bi_PD1 vs RT_PD1")
+
+# Close the PDF device
+dev.off() 
+```
+
+### Pathways Activity (All, Outgoing, Incoming)
+
+Explanation: These heatmaps compare the activity of signaling pathways between conditions. They show how the pathways are distributed and modulated across different treatments.
+
+```{r}
+# Compute centrality for all objects
+
+for (i in seq_along(cellchat_list)) {
+cellchat_list[[i]] <- netAnalysis_computeCentrality(cellchat_list[[i]])
+}
+
+all_pathways <- unique(unlist(lapply(cellchat_list, function(x) x@netP$pathways)))
+
+# Save heatmaps for different patterns
+
+plot_heatmap <- function(pattern, filename) {
+pdf(file.path(plot_dirs$heatmap, filename), width = 20, height = 8)
+draw(
+netAnalysis_signalingRole_heatmap(cellchat_list[[1]], pattern = pattern,
+signaling = all_pathways, title = names(cellchat_list)[1]) +
+netAnalysis_signalingRole_heatmap(cellchat_list[[2]], pattern = pattern,
+signaling = all_pathways, title = names(cellchat_list)[2]) +
+netAnalysis_signalingRole_heatmap(cellchat_list[[3]], pattern = pattern,
+signaling = all_pathways, title = names(cellchat_list)[3]) +
+netAnalysis_signalingRole_heatmap(cellchat_list[[4]], pattern = pattern,
+signaling = all_pathways, title = names(cellchat_list)[4]),
+ht_gap = unit(0.2, "cm"))
+dev.off()
+}
+
+plot_heatmap("all",      "all_patterns_heatmap.pdf")
+plot_heatmap("outgoing", "outgoing_pathways_heatmap.pdf")
+plot_heatmap("incoming", "incoming_pathways_heatmap.pdf")
+
+```
+
+## Circle plots
+
+### global interaction networks per condition
+
+Explanation: The circle plots provide a visual overview of how different cell types communicate in each condition, with the size and color of the edges representing the interaction strength.
+
+```{r}
+
+# Get max edge weight across all conditions (for consistent scaling)
+weight.max <- getMaxWeight(cellchat_list, attribute = c("idents", "count"))
+
+# Open PDF in plots_circle
+pdf(
+  file.path(plot_dirs$circle, "interaction_networks.pdf"),
+  width  = 20,
+  height = 12
+)
+
+par(mfrow = c(2, 2), xpd = TRUE)
+
+for (i in seq_along(cellchat_list)) {
+  netVisual_circle(
+    cellchat_list[[i]]@net$count,
+    weight.scale    = TRUE,
+    label.edge      = FALSE,
+    edge.weight.max = weight.max[2],
+    edge.width.max  = 12,
+    arrow.size      = 0.1,
+    title.name      = paste0("Communication Network - ", names(cellchat_list)[i])
+  )
+}
+
+dev.off()
+
+```
+
+### Pathway Networks: Example for CCL Signaling
+
+Explanation: This plot visualizes the CCL signaling pathway across all treatment conditions, showing how this pathway is activated differently in each condition.
+
+```{r}
+# Pathway to visualize
+
+pathway_to_use <- "MHC"
+
+# Save pathway network for CCL signaling across all treatments
+
+pdf(file.path(plot_dirs$circle, paste0(pathway_to_use, "_network.pdf")),
+width = 20, height = 12)
+
+par(mfrow = c(2,2), mar = c(2,2,3,2))
+
+for (i in seq_along(cellchat_list)) {
+netVisual_aggregate(cellchat_list[[i]], signaling = pathway_to_use,
+layout = "circle", weight.scale = TRUE)
+title(main = paste0(pathway_to_use, " - ", names(cellchat_list)[i]), cex.main = 1.3)
+}
+dev.off()
+
+```
+
+### Plot Tumor → all other cell types (circle plots)
+
+This keeps:
+
+all cell types on the circle
+
+only outgoing edges from Tumor cells
+```{r}
+weight.max <- getMaxWeight(
+  cellchat_list,
+  attribute = c("idents", "count")
+)
+
+```
+
+```{r}
+pdf(
+  file.path(plot_dirs$circle, "Tumor_as_sender_only_interaction_networks.pdf"),
+  width  = 20,
+  height = 12
+)
+
+par(mfrow = c(2, 2), xpd = TRUE)
+
+for (i in seq_along(cellchat_list)) {
+
+  netVisual_circle(
+    cellchat_list[[i]]@net$count,
+    weight.scale    = TRUE,
+    label.edge      = FALSE,
+    edge.weight.max = weight.max[2],
+    edge.width.max  = 12,
+    arrow.size      = 0.15,
+    sources.use     = "Tumor cells",
+    title.name      = paste0(
+      "Tumor → other cells - ",
+      names(cellchat_list)[i]
+    )
+  )
+}
+
+dev.off()
+
+```
+
+
+
+
+
+
+### Compare Interactions: RT_PD1 vs RT_Bi_PD1
+
+Explanation: This comparison plots the number and strength of interactions between RT_PD1 and RT_Bi_PD1 using the differential interaction function.
+
+```{r}
+
+# Set up plotting area for two side-by-side plots
+
+pdf(file.path(plot_dirs$circle, "compare_interactions_count_RT_PD1_vs_RT_Bi_PD1.pdf"), width = 12, height = 8)
+par(mfrow = c(1, 2), xpd = TRUE)
+
+# PLOT 1: Compare the NUMBER of significant interactions (Count)
+
+netVisual_diffInteraction(
+cellchat_merged,
+comparison = c(4,3),  # Compare RT_PD1 vs RT_Bi_PD1
+sources.use = 1:5,      # Sources: all cell types (1 to 5)
+targets.use = 1:5,      # Targets: all cell types (1 to 5)
+measure = "count",      # Measure interaction counts
+title.name = "A) Changes in Number of Interactions"
+)
+
+# PLOT 2: Compare the STRENGTH of interactions (Weight)
+
+netVisual_diffInteraction(
+cellchat_merged,
+comparison = c(4,3),  # Compare RT_PD1 vs RT_Bi_PD1
+sources.use = 1:5,      # Sources: all cell types (1 to 5)
+targets.use = 1:5,      # Targets: all cell types (1 to 5)
+measure = "weight",     # Measure interaction strength
+title.name = "B) Changes in Interaction Strength"
+)
+
+dev.off()
+
+```
+
+## Bubble Plot:
+
+### Cell-Cell Communication 
+
+#### ALL TO ALL
+
+Explanation: The bubble plot provides an overview of how communication
+differs between all cell types in each treatment condition
+
+```{r}
+# Create a bubble plot for all types to visualize cell-cell communication
+
+pdf(file.path(plot_dirs$bubble, "bubble_All_to_All.pdf"),
+width = 50, height = 16)
+
+netVisual_bubble(cellchat.merged,
+sources.use = 1:8,
+targets.use = 1:8,
+comparison = 1:4,
+angle.x = 45,
+title.name = "Cell-Cell Communication Comparison (All types)")
+dev.off()
+
+```
+
+```{r}
+levels(cellchat_list$NC@idents)
+
+```
+
+### Others
+```{r}
+# Create a bubble plot for all types to visualize cell-cell communication
+
+pdf(file.path(plot_dirs$bubble, "bubble_ALL_MACRO_to_EXHAUSTED_T.pdf"),
+width = 50, height = 16)
+
+netVisual_bubble(cellchat.merged,
+sources.use = c(1,3,4,6,7,8,9),
+targets.use = c(2),
+comparison = 1:4,
+angle.x = 45,
+title.name = "Cell-Cell Communication Comparison (All types)")
+dev.off()
+
+```
+
+
+
+#### Tumor as only source and target as Macrophages
+
+```{r}
+# Create a bubble plot for all types to visualize cell-cell communication
+
+pdf(file.path(plot_dirs$bubble, "bubble_tumorsource_macrotarget.pdf"),
+width = 20, height = 16)
+
+netVisual_bubble(cellchat.merged,
+sources.use = 1,
+targets.use = 1:8,
+comparison = 1:4,
+angle.x = 45,
+title.name = "Cell-Cell Communication Comparison (All types)")
+dev.off()
+
+```
+
+### Identify Upregulated and Downregulated Signaling Pathways Between RT_PD1 and RT_Bi_PD1 (gene level)
+
+In this section, we perform differential expression analysis to identify upregulated and downregulated signaling ligand-receptor pairs between the **RT_PD1 (control)** and **RT_Bi_PD1 (experimental)** conditions. The results are visualized using bubble plots.
+
+```{r}
+# Define the experimental and control conditions
+pos.dataset <- "RT_Bi_PD1"  # Experimental group (RT_Bi_PD1)
+features.name <- pos.dataset  # Name for storing results of differential expression
+
+# Perform differential expression analysis to identify upregulated and downregulated signaling
+cellchat.merged <- identifyOverExpressedGenes(cellchat.merged, 
+                                              group.dataset = "datasets", 
+                                              pos.dataset = pos.dataset, 
+                                              features.name = features.name, 
+                                              only.pos = FALSE, 
+                                              thresh.pc = 0.1, 
+                                              thresh.fc = 0.1, 
+                                              thresh.p = 1)
+
+# Map the differential expression results to the inferred cell-cell communications
+net <- netMappingDEG(cellchat.merged, features.name = features.name)
+
+# Extract the ligand-receptor pairs with upregulated ligands in RT_Bi_PD1
+net.up <- subsetCommunication(cellchat.merged, 
+                              net = net, 
+                              datasets = "RT_Bi_PD1", 
+                              ligand.logFC = 0.2,  # Upregulated ligands in RT_Bi_PD1
+                              receptor.logFC = NULL)
+
+# Extract the ligand-receptor pairs with downregulated ligands and receptors in RT_PD1
+net.down <- subsetCommunication(cellchat.merged, 
+                                net = net, 
+                                datasets = "RT_PD1", 
+                                ligand.logFC = -0.1,  # Downregulated ligands in RT_PD1
+                                receptor.logFC = -0.1)  # Downregulated receptors in RT_PD1
+
+# Further deconvolution to obtain the individual signaling genes from the net.up and net.down pairs
+gene.up <- extractGeneSubsetFromPair(net.up, cellchat.merged)
+gene.down <- extractGeneSubsetFromPair(net.down, cellchat.merged)
+
+# Visualize the upregulated and downregulated signaling ligand-receptor pairs using bubble plots
+pairLR.use.up <- net.up[, "interaction_name", drop = FALSE]
+gg1 <- netVisual_bubble(cellchat.merged, 
+                        pairLR.use = pairLR.use.up, 
+                        sources.use = 1:5,  # All cell types as sources
+                        targets.use = 1:5,  # All cell types as targets
+                        comparison = c(4,3),  # Compare RT_PD1 (3) and RT_Bi_PD1 (4)
+                        angle.x = 90, 
+                        remove.isolate = TRUE,
+                        title.name = "Up-regulated signaling in RT_Bi_PD1")
+
+pairLR.use.down <- net.down[, "interaction_name", drop = FALSE]
+gg2 <- netVisual_bubble(cellchat.merged, 
+                        pairLR.use = pairLR.use.down, 
+                        sources.use = 1:5,  # All cell types as sources
+                        targets.use = 1:5,  # All cell types as targets
+                        comparison = c(4,3),  # Compare RT_PD1 (3) and RT_Bi_PD1 (4)
+                        angle.x = 90, 
+                        remove.isolate = TRUE,
+                        title.name = "Down-regulated signaling in RT_PD1")
+
+# Save the combined plot to the subfolder
+
+pdf(file.path(plot_dirs$bubble, "up_vs_down_signaling_comparison.pdf"), width = 12, height = 8)
+gg1 + gg2
+dev.off()
+
+
+```
+
+## Chord plots
+
+### Full Communication Networks
+
+Explanation: These chord diagrams show the flow of communication between different cell types in the RT_PD1 and RT_Bi_PD1 conditions.
+
+```{r}
+# Chord plot for RT_Bi_PD1 communication network
+# 1 row, 2 columns
+
+pdf(
+  file.path(plot_dirs$chord, "RT_PD1_RT_Bi_PD1_full_chord_comparison.pdf"),
+  width  = 16,
+  height = 8
+)
+
+# RT_PD1
+netVisual_chord_cell(
+  cellchat_list[[3]],
+  signaling  = cellchat_list[[3]]@netP$pathways,
+  title.name = paste0("Communication Network in ", names(cellchat_list)[3])
+)
+
+# RT_Bi_PD1
+netVisual_chord_cell(
+  cellchat_list[[4]],
+  signaling  = cellchat_list[[4]]@netP$pathways,
+  title.name = paste0("Communication Network in ", names(cellchat_list)[4])
+)
+
+dev.off()
+
+```
+
+```{r}
+cellchat_list <- lapply(cellchat_list, function(x) {
+  x <- netAnalysis_computeCentrality(x)
+  return(x)
+})
+
+
+```
+
+
+```{r}
+str(cellchat_list[[1]]@net$weight, max.level = 1)
+
+```
+
+
+
+### Chord Diagram for Specific Signaling Pathways (SPP1 + GALECTIN)
+
+Explanation: This chord plot visualizes the communication between cell types involved in SPP1 and GALECTIN signaling, specifically in the RT_Bi_PD1 treatment.
+
+```{r}
+# Chord plot for SPP1 and GALECTIN signaling
+
+pdf(file.path(plot_dirs$chord, "chord_SPP1_GALECTIN_RT_Bi_PD1.pdf"), width = 10, height = 8)
+netVisual_chord_gene(
+cellchat_list[[4]],
+sources.use = 1:5,
+targets.use = 1:5,
+slot.name = "net",
+signaling = c("SPP1", "GALECTIN")
+)
+dev.off()
+
+```
+
+## Hierachy Plot
+
+This is for specific pathway since this is designed to see the source and receptor interation of ligands
+
+The vertex.receiver sets the cell type of the source (solid circle), and the hollow circle represents the target. The left half of the picture first places the circle representing vertex.receiver in the middle, showing the effects of different cell types on other cells. The right half of the picture places the circles representing other cells in the middle, showing the effects of different cell types on the remaining cells. The thickness of the lines represents the intensity of the interaction.
+
+### Spp1
+
+```{r}
+# ----- Assign Direction-----'
+outdir <- plot_dirs$hierarchy_plot
+
+# ------Assign plotting pathway
+sig <- "SPP1"
+
+# ------Assign the cell types to be as source 
+receivers_wanted <- c("Tumor cells", "CAF","Fibroblasts")
+
+# -----Assign conditions
+conds <- names(cellchat_list)
+conds
+
+for (cond in conds) {
+  
+  obj <- cellchat_list[[cond]]
+  obj@idents <- factor(obj@meta$cell_type)
+  
+  celltypes <- levels(obj@idents)
+  receiver_idx <- which(celltypes %in% receivers_wanted)
+  
+  pdf(file.path(outdir, paste0(cond, "_SPP1_hierarchy.pdf")),
+      width = 8, height = 7)
+  
+  netVisual_aggregate(
+    obj,
+    signaling = sig,
+    layout = "hierarchy",
+    vertex.receiver = receiver_idx
+  )
+  
+  dev.off()
+}
+
+```
+
+## Pattern Plot
+
+NMF-based Communication Pattern Analysis (Manual k Selection)
+
+Cophenetic correlation coefficient measures the stability of communication pattern clustering across repeated NMF runs. Higher values indicate more reproducible and robust patterns, while a sharp drop suggests overfitting and unreliable pattern separation.
+
+Silhouette width measures the separation between communication patterns. Higher positive values indicate well-distinguished patterns, whereas values near zero or negative indicate overlapping or poorly defined patterns, helping identify k values that balance clarity and interpretability.
+
+This section identifies outgoing and incoming communication patterns using non-negative matrix factorization (NMF) in CellChat.
+
+The number of patterns (k) is manually selected for each condition based on visual inspection of the selectK() curve.
+
+>If the selectK() curve never really flattens, that usually means the data doesn’t have a strong, separable “true” number of patterns (patterns blend into each other), so there isn’t a single obvious best k. In that situation, you should choose k using stability + interpretability, not the curve shape.
+
+```{r}
+library(NMF)
+library(ggalluvial)
+```
+
+### Choose condition
+
+```{r}
+names(cellchat_list)
+```
+
+```{r}
+cond <- "RT_Bi_PD1"   # "NC", "Bi_PD1", "RT_PD1", "RT_Bi_PD1"
+obj <- cellchat_list[[cond]]
+```
+
+#### Outgoing communication patterns
+
+##### Output directory (outgoing)
+
+```{r}
+outdir_out <- file.path(
+  plot_dirs$pattern_plot,
+  "NMF_outgoing",
+  cond
+)
+dir.create(outdir_out, showWarnings = FALSE, recursive = TRUE)
+```
+
+##### Step 1: selectK (outgoing)
+
+Inspect this plot to determine the number of outgoing patterns
+
+selectK() evaluates how many distinct outgoing signaling programs are supported by the data.
+
+The elbow or first clear drop in the curve is used to choose k.
+```{r}
+pdf(
+  file.path(outdir_out, paste0(cond, "_NMF_outgoing_selectK.pdf")),
+  width = 6, height = 7
+)
+selectK(obj, pattern = "outgoing")
+dev.off()
+```
+
+##### Step 2: set number of outgoing patterns
+Set k after inspecting the selectK plot.
+
+```{r}
+k_outgoing <- 4
+```
+
+##### Step 3: outgoing pattern heatmap
+Notion:
+  Each heatmap row represents a signaling pathway, and columns correspond to outgoing communication patterns identified by NMF.
+```{r}
+pdf(
+  file.path(
+    outdir_out,
+    paste0(cond, "_NMF_outgoing_comPattern_heatmap_k", k_outgoing, ".pdf")
+  ),
+  width = 12, height = 9
+)
+
+obj <- identifyCommunicationPatterns(
+  obj,
+  pattern   = "outgoing",
+  k         = k_outgoing,
+  width     = 5,
+  height    = 9,
+  font.size = 6
+)
+
+dev.off()
+
+```
+
+##### Step 4: outgoing river plot
+Notion:
+  The river plot summarizes how signaling pathways contribute to each outgoing communication pattern.
+
+```{r}
+pdf(
+  file.path(
+    outdir_out,
+    paste0(cond, "_NMF_outgoing_comPattern_river_k", k_outgoing, ".pdf")
+  ),
+  width = 12, height = 6
+)
+
+netAnalysis_river(obj, pattern = "outgoing")
+
+dev.off()
+
+```
+
+
+#### Incoming communication patterns
+Output directory (incoming)
+
+```{r}
+outdir_in <- file.path(
+  plot_dirs$pattern_plot,
+  "NMF_incoming",
+  cond
+)
+dir.create(outdir_in, showWarnings = FALSE, recursive = TRUE)
+
+```
+##### Step 5: selectK (incoming)
+
+selectK() evaluates how many distinct outgoing signaling programs are supported by the data.
+The elbow or first clear drop in the curve is used to choose k.
+
+```{r}
+
+pdf(
+  file.path(outdir_in, paste0(cond, "_NMF_incoming_selectK.pdf")),
+  width = 6, height = 7
+)
+selectK(obj, pattern = "incoming")
+dev.off()
+
+```
+
+##### Step 6: set number of incoming patterns
+
+```{r}
+k_incoming <- 4
+
+```
+
+##### Step 7: incoming pattern heatmap
+
+```{r}
+
+pdf(
+  file.path(
+    outdir_in,
+    paste0(cond, "_NMF_incoming_comPattern_heatmap_k", k_incoming, ".pdf")
+  ),
+  width = 12, height = 9
+)
+
+obj <- identifyCommunicationPatterns(
+  obj,
+  pattern   = "incoming",
+  k         = k_incoming,
+  width     = 5,
+  height    = 9,
+  font.size = 6
+)
+
+dev.off()
+
+
+```
+
+##### Step 8: incoming river plot
+
+```{r}
+
+pdf(
+  file.path(
+    outdir_in,
+    paste0(cond, "_NMF_incoming_comPattern_river_k", k_incoming, ".pdf")
+  ),
+  width = 12, height = 6
+)
+
+netAnalysis_river(obj, pattern = "incoming")
+
+dev.off()
+
+```
+pattern_plot/
+  ├── NMF_outgoing/
+  │   └── <condition>/
+  └── NMF_incoming/
+  └── <condition>/
+  
+  ### Notes
+  
+  The number of patterns (k) is selected manually for each condition and direction.
+
+Outgoing and incoming patterns are analyzed separately, reflecting signal sources and targets.
+
+This workflow prioritizes interpretability and stability over automated looping.
+
+
+### K pattern table manually 
+Notion:
+  Values were chosen based on the first clear elbow or drop in the selectK() curve for each condition and direction.
+
+```{r}
+k_dict <- list(
+  NC        = list(outgoing = 5, incoming = 3),
+  Bi_PD1    = list(outgoing = 5, incoming = 4),
+  RT_PD1    = list(outgoing = 4, incoming = 4),
+  RT_Bi_PD1 = list(outgoing = 4, incoming = 4)
+)
+
+k_summary <- do.call(
+  rbind,
+  lapply(names(k_dict), function(cond) {
+    data.frame(
+      condition  = cond,
+      k_outgoing = k_dict[[cond]]$outgoing,
+      k_incoming = k_dict[[cond]]$incoming
+    )
+  })
+)
+
+rownames(k_summary) <- NULL
+k_summary
+
+
+```
+
+
+
+# Analysis of specific pathways
+
+## Heatmap Pathway further analysis 
+```{r}
+## ===============================
+## 0. Libraries
+## ===============================
+library(dplyr)
+library(ggplot2)
+library(ggpubr)
+
+## ===============================
+## 1. Output directory
+## ===============================
+angptl_plot_dir <- file.path(OUTDIR, "ANGPTL_expression_Fibroblasts")
+dir.create(angptl_plot_dir, showWarnings = FALSE, recursive = TRUE)
+
+cat("✅ ANGPTL plots will be saved to:\n",
+    normalizePath(angptl_plot_dir), "\n\n")
+
+## ===============================
+## 2. Cell type colors
+## ===============================
+cell_type_colors <- c(
+  "Tumor cells"  = "#fb8072",
+  "Macrophages" = "#80b1d3",
+  "CAF"         = "#fdb462",
+  "T cells"     = "#bebada",
+  "Fibroblasts" = "#90e4cd"
+)
+
+## ===============================
+## 3. Condition order
+## ===============================
+condition_order <- c("NC", "Bi_PD1", "RT_PD1", "RT_Bi_PD1")
+
+## ===============================
+## 4. Identify ANGPTL ligands
+## ===============================
+angptl_ligands <- grep("^Angptl", rownames(cellchat@data.signaling), value = TRUE)
+
+angptl_ligands
+# sanity check
+
+## ===============================
+## 5. Compute ANGPTL ligand potential by condition
+## ===============================
+angptl_by_condition <- lapply(names(cellchat_list), function(cond) {
+
+  obj <- cellchat_list[[cond]]
+
+  avg_exp <- aggregate(
+    t(obj@data.signaling[angptl_ligands, ]),
+    by = list(cell_type = obj@meta$cell_type),
+    FUN = mean
+  )
+
+  avg_exp$ANGPTL_strength <- rowSums(avg_exp[, angptl_ligands, drop = FALSE])
+  avg_exp$condition <- cond
+
+  avg_exp[, c("cell_type", "ANGPTL_strength", "condition")]
+}) |> bind_rows()
+
+angptl_by_condition$condition <- factor(
+  angptl_by_condition$condition,
+  levels = condition_order
+)
+
+## ===============================
+## 6. Subset to Fibroblasts only
+## ===============================
+angptl_fibro <- angptl_by_condition %>%
+  filter(cell_type == "Fibroblasts",
+         condition %in% c("RT_PD1", "RT_Bi_PD1"))
+
+angptl_fibro
+# sanity check
+
+## ===============================
+## 7. Wilcoxon test (Fibroblasts only)
+## ===============================
+wilcox_result <- wilcox.test(
+  ANGPTL_strength ~ condition,
+  data = angptl_fibro
+)
+
+print(wilcox_result)
+
+## ===============================
+## 8. Bar plot + Wilcoxon annotation
+## ===============================
+p_angptl_fibro <- ggplot(
+  angptl_fibro,
+  aes(x = condition, y = ANGPTL_strength)
+) +
+  geom_col(fill = cell_type_colors["Fibroblasts"]) +
+  stat_compare_means(
+    method = "wilcox.test",
+    label = "p.signif"
+  ) +
+  theme_classic() +
+  labs(
+    title = "ANGPTL ligand potential in Fibroblasts",
+    subtitle = "RT_PD1 vs RT_Bi_PD1",
+    y = "Total ANGPTL ligand expression",
+    x = "Condition"
+  )
+
+p_angptl_fibro
+
+## ===============================
+## 9. Save plot + print location
+## ===============================
+angptl_file <- file.path(
+  angptl_plot_dir,
+  "ANGPTL_Fibroblasts_RT_PD1_vs_RT_Bi_PD1_wilcox.pdf"
+)
+
+ggsave(
+  filename = angptl_file,
+  plot = p_angptl_fibro,
+  width = 5,
+  height = 4,
+  units = "in"
+)
+
+cat(
+  "✅ ANGPTL Fibroblasts Wilcoxon plot saved to:\n",
+  normalizePath(angptl_file),
+  "\n"
+)
+
+```
+

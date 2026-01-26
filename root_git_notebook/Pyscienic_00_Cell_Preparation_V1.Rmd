@@ -1,0 +1,153 @@
+---
+title: "Cell Preparation for pySCENIC Analysis"
+author: "Xuehan Li"
+date: "2025-12-16"
+output: html_document
+---
+# Summary
+
+This workflow prepares a high-quality tumor-only dataset for pySCENIC by:
+
+isolating tumor cells,
+
+maintaining cluster proportions during downsampling,
+
+exporting raw counts,
+
+and generating a loom file compatible with regulatory network inference.
+
+The resulting loom file can now be used directly in downstream pySCENIC GRN and regulon analysis.
+
+
+## Overview
+
+This document describes the preprocessing workflow used to prepare **tumor cells** from a Seurat object for **pySCENIC regulatory network analysis**.  
+The workflow includes **cell-type subsetting**, **proportional downsampling**, **count matrix export**, and **loom file generation**.
+
+---
+1. Check the work directory
+
+```{r}
+getwd()
+```
+
+2. Load Seurat Object and Inspect Cell Types
+
+We load the annotated Seurat object and inspect the distribution of cell types to confirm tumor cell annotation.
+```{r}
+sce.celltype <- readRDS(
+"/mnt/home/lixuehan/Sce_Project/GJ24541/V3_Analysis/03_Cell_type/sce_celltype_annotated.rds"
+)
+
+table(sce.celltype$cell_type)
+
+```
+3. Subset Tumor Cells Only
+
+Only tumor cells are retained for downstream pySCENIC analysis to ensure tumor-specific regulatory network inference.
+
+```{r}
+sce.tumor <- subset(
+sce.celltype,
+subset = cell_type == "Tumor cells"
+)
+
+cat("Original dataset:\n")
+print(table(sce.celltype$cell_type))
+
+cat("\nTumor subset:\n")
+cat("Tumor cells:", ncol(sce.tumor), "\n")
+cat("Other cell types removed:", ncol(sce.celltype) - ncol(sce.tumor), "\n")
+
+cat("\nCell types in subset:\n")
+print(table(sce.tumor$cell_type))
+
+```
+
+```{r}
+sce.isg15 <- readRDS("/mnt/home/lixuehan/Sce_Project/GJ24541/V3_Analysis/04_Macro/sce.isg15.rds")
+
+```
+
+4. Proportional Downsampling of Tumor Cells
+
+To reduce computational burden while preserving cellular heterogeneity, tumor cells are proportionally sampled to a total of 7,000 cells.
+
+```{r}
+source("/mnt/home/lixuehan/Functions/subset_seurat_proportional.R")
+
+cat("Creating proportional subset with all clusters...\n")
+
+sce.subset <- subset_seurat_proportional(
+seurat_obj  = sce.isg15,
+target_cells = 7000
+)
+
+```
+
+5. Save the Downsampled Tumor Seurat Object
+
+The downsampled tumor object is saved for reproducibility and reuse.
+
+```{r}
+saveRDS(sce.subset, "subset_tumor_7000.rds")
+
+cat("Saved tumor subset to: subset_tumor_7000.rds\n")
+cat("File size:", file.size("subset_tumor_7000.rds"), "bytes\n")
+
+```
+
+6. Export Count Matrix for pySCENIC
+
+The raw RNA count matrix is exported in CSV format, which is required as input for pySCENIC.
+
+```{r}
+library(SeuratData)
+
+output_path <- "/mnt/home/lixuehan/Pyscienic/Projects/V3_pysceinic_tumor/"
+
+write.csv(
+t(as.matrix(sce.subset[["RNA"]]$counts)),
+file = paste0(output_path, "for.scenic.data.csv")
+)
+
+file.exists(paste0(output_path, "for.scenic.data.csv"))
+list.files(output_path)
+
+```
+
+7. Convert Expression Matrix to Loom Format
+
+A loom file is generated from the count matrix to serve as the primary input for the pySCENIC pipeline.
+
+```{r}
+library(SCopeLoomR)
+
+data_matrix <- read.csv(
+file.path(output_path, "for.scenic.data.csv"),
+row.names = 1
+)
+
+count_matrix <- t(as.matrix(data_matrix))
+
+build_loom(
+file.path(output_path, "sample_correct.loom"),
+dgem   = count_matrix,
+title  = "SCENIC_analysis",
+genome = "mm10"
+)
+
+```
+
+8. Verify Loom File
+
+Final verification ensures the loom file was generated correctly and is ready for pySCENIC execution.
+
+```{r}
+loom_file <- file.path(output_path, "sample_correct.loom")
+
+file.exists(loom_file)
+file.info(loom_file)
+
+```
+

@@ -1,0 +1,1237 @@
+---
+title: "Subset_and_anno_Tcells"
+author: "Xuehan Li"
+date: "2025-12-10"
+output: html_document
+---
+
+# Step0: Setup
+
+## Set directory
+```{r}
+# Set directory ====
+getwd()
+```
+## Load libararies
+
+```{r}
+library(scRNAseq)
+library(Seurat)
+library(dplyr)
+library(ggplot2)
+library(magrittr)
+library(gtools)
+library(stringr)
+library(Matrix)
+library(tidyverse)
+library(patchwork)
+library(data.table)
+library(RColorBrewer)
+library(ggpubr)
+library(ggsci)
+library(harmony)
+library(clustree)
+```
+## Create organized subdirectories
+
+```{r}
+getwd()
+dir.create("01_Clustering", showWarnings = FALSE)
+dir.create("02_Marker_Discovery", showWarnings = FALSE)
+dir.create("03_Annotation", showWarnings = FALSE)
+dir.create("04_Visualization", showWarnings = FALSE)
+dir.create("05_Composition_Analysis", showWarnings = FALSE)
+dir.create("06_Final_Outputs", showWarnings = FALSE)
+  
+```
+# Step1: Subset tumor out from the celltype object and save
+
+```{r}
+sce.celltype <- readRDS("/mnt/home/lixuehan/Sce_Project/GJ24541/V3_Analysis/03_Cell_type/sce_celltype_annotated.rds")
+table(sce.celltype$cell_type)
+```
+
+```{r}
+# Subset to only tumor cells 
+sce.Tcells <- subset(sce.celltype, subset = cell_type == "T cells")
+saveRDS(sce.Tcells, file = "sce_Tcells.rds")
+sce.Tcells
+
+```
+
+# Step2: Subcluster of T cells
+```{r}
+sce <- sce.Tcells
+```
+
+
+```{r}
+setwd("01_Clustering")
+
+# Remove batch effect using Harmony =====
+scRNA_harmony <- NormalizeData(sce) %>%
+  FindVariableFeatures() %>%
+  ScaleData() %>%
+  RunPCA(verbose=FALSE)
+
+# Visualization of variable features
+plot1 <- VariableFeaturePlot(scRNA_harmony)
+plot2 <- LabelPoints(plot=plot1, points=head(VariableFeatures(scRNA_harmony),10), repel=TRUE, size=2.5)
+ggsave(plot2, file="VariableFeatures.pdf", width=6, height=6)
+
+# PCA plot
+DimPlot(scRNA_harmony, reduction="pca", group.by="orig.ident")
+ggsave(file="PCA_Dimplot.pdf", width=8, height=6)
+
+# Elbow plot for dimensionality selection
+elbowplot <- ElbowPlot(scRNA_harmony, ndims=50)
+ggsave(elbowplot, file="elbowplot.pdf", width=6, height=6)
+
+# Determine optimal PC number
+pc.nums=30
+scRNA_harmony <- JackStraw(scRNA_harmony, num.replicate=100, dims=pc.nums)
+scRNA_harmony <- ScoreJackStraw(scRNA_harmony, dims=1:pc.nums)
+jackstrawplot <- JackStrawPlot(scRNA_harmony, dims=1:pc.nums)
+ggsave(jackstrawplot, file="jackstrawplot.pdf", width=6, height=6)
+
+# Run Harmony for batch correction
+system.time({scRNA_harmony <- RunHarmony(scRNA_harmony, group.by.vars="orig.ident")})
+
+# Find neighbors and clusters at multiple resolutions
+scRNA_harmony <- FindNeighbors(scRNA_harmony, reduction="harmony", dims=1:pc.nums)
+scRNA_harmony <- FindClusters(
+  object=scRNA_harmony,
+  resolution=c(seq(.1,1.6,.2))
+)
+
+# Visualize clustering tree
+clustreeplot <- clustree(scRNA_harmony@meta.data, prefix="RNA_snn_res.")  
+ggsave(clustreeplot, file="clustreeplot.pdf", width=12, height=10)
+
+saveRDS(scRNA_harmony, "sce_Tcells_harmony.rds")
+```
+
+# For this use resolution 0.4
+```{r}
+# Select optimal resolution (0.1 based on your analysis)
+
+scRNA_harmony <- readRDS("/mnt/home/lixuehan/Sce_Project/GJ24541/V3_Analysis/13_Tcells/01_Clustering/sce_Tcells_harmony.rds")
+scRNA_harmony <- FindClusters(scRNA_harmony, resolution=0.4)
+table(scRNA_harmony@active.ident, scRNA_harmony$type)
+
+# Dimensionality reduction with t-SNE and UMAP
+scRNA_harmony <- RunTSNE(scRNA_harmony, reduction="harmony", dims=1:pc.nums)
+scRNA_harmony <- RunUMAP(scRNA_harmony, reduction="harmony", dims=1:pc.nums)
+
+# Visualize clustering results
+plot1 <- DimPlot(scRNA_harmony, reduction="tsne", group.by="orig.ident")
+plot2 <- DimPlot(scRNA_harmony, reduction="tsne", label=T)
+plot3 <- DimPlot(scRNA_harmony, reduction="umap", group.by="orig.ident")
+plot4 <- DimPlot(scRNA_harmony, reduction="umap", label=T)
+
+ggsave(plot1|plot2, file="tsneplot.pdf", width=12, height=6)
+ggsave(plot3|plot4, file="umapplot.pdf", width=12, height=6)
+
+saveRDS(scRNA_harmony, "sce_final_Tcells_res04.rds")
+
+cat("Step 1: Clustering completed. Outputs saved in 01_Clustering/\n")
+setwd("..")
+```
+
+# Step3: Marker Discovery
+
+```{r}
+getwd()
+list.files()
+
+```
+
+
+```{r}
+setwd("02_Marker_Discovery")
+
+# Load clustered data
+scRNA_harmony <- readRDS("sce_final_Tcells_res04.rds")
+sce <- scRNA_harmony
+
+
+# Find marker genes for all clusters
+markers <- FindAllMarkers(scRNA_harmony,
+                          logfc.threshold = 0.25,
+                          min.pct = 0.75,
+                          only.pos = T)
+
+write.csv(markers, file = "cluster_markers.csv", row.names = FALSE)
+```
+# Check the gene marker and function for each cluster 
+ 
+## Cluster0
+ 
+```{r}
+Exhausted_CD8_Tcells <- c(
+  "Cd8a", "Cd8b1",
+  "Pdcd1", "Havcr2",
+  "Cxcr6", "Themis"
+)
+
+dotplot <- DotPlot(
+  sce,
+  features = Exhausted_CD8_Tcells,
+  group.by = "seurat_clusters",  # or "celltype" if you renamed
+  scale = FALSE                  # important for real expression
+) +
+  RotatedAxis() +
+  scale_color_viridis_c()
+
+dotplot
+
+
+```
+
+ 
+```{r}
+m0 <- FindMarkers(sce, ident.1 = 0, ident.2 = NULL, only.pos = TRUE)
+head(m0, 20)
+
+```
+## Cluster 1 
+```{r}
+m0 <- FindMarkers(sce, ident.1 = 1, ident.2 = NULL, only.pos = TRUE)
+head(m0, 20)
+```
+ 
+```{r}
+Naive_CD8_Tcells <- c(
+  "Tcf7", "Ly6c2", "Sidt1",
+  "Fgf13"
+)
+
+dotplot <- DotPlot(
+  sce,
+  features = Naive_CD8_Tcells,
+  group.by = "seurat_clusters",  # or "celltype" if renamed
+  scale = FALSE
+) +
+  RotatedAxis() +
+  scale_color_viridis_c()
+
+dotplot
+
+```
+
+
+## Cluster2,5
+
+```{r}
+m0 <- FindMarkers(sce, ident.1 = 2, ident.2 = NULL, only.pos = TRUE)
+head(m0, 20)
+```
+
+```{r}
+NK_cells <- c(
+  "Ncr1", "Tyrobp", "Fcer1g",
+  "Prf1", "Klra4"
+)
+
+dotplot <- DotPlot(
+  sce,
+  features = NK_cells,
+  group.by = "seurat_clusters",
+  scale = FALSE
+) +
+  RotatedAxis() +
+  scale_color_viridis_c()
+
+dotplot
+
+```
+
+## Cluster3
+
+```{r}
+m3 <- FindMarkers(
+  sce,
+  ident.1 = 3,
+  ident.2 = NULL,
+  only.pos = TRUE,
+  logfc.threshold = 0.25,
+  min.pct = 0.1
+)
+
+head(m3[order(-m3$avg_log2FC), ], 20)
+
+```
+```{r}
+CD4_Effector_Tcells <- c(
+  "Cd4",
+  "Tnfsf8",
+  "Tnfsf11",
+  "Ramp3"
+)
+
+
+dotplot <- DotPlot(
+  sce,
+  features = CD4_Effector_Tcells,
+  group.by = "seurat_clusters",
+  scale = FALSE
+) +
+  RotatedAxis() +
+  scale_color_viridis_c()
+
+dotplot
+
+```
+
+## Cluster4 
+```{r}
+cluster4_markers <- FindMarkers(
+  sce,
+  ident.1 = 4,
+  ident.2 = NULL,
+  only.pos = TRUE,
+  logfc.threshold = 0.25,
+  min.pct = 0.2
+)
+
+# View top markers
+head(
+  cluster4_markers[order(-cluster4_markers$avg_log2FC), ],
+  20
+)
+
+
+```
+
+```{r}
+Proliferating_Tcells <- c(
+  "Mki67",
+  "Top2a",
+  "Esco2",
+  "Kif4",
+  "Kif18b"
+)
+
+```
+
+```{r}
+dotplot <- DotPlot(
+  sce,
+  features = Proliferating_Tcells,
+  group.by = "seurat_clusters",
+  scale = FALSE
+) +
+  RotatedAxis() +
+  scale_color_viridis_c()
+
+dotplot
+
+```
+
+## Cluster6
+
+```{r}
+cluster6_markers <- FindMarkers(
+  sce,
+  ident.1 = 6,
+  ident.2 = NULL,
+  only.pos = TRUE,
+  logfc.threshold = 0.25,
+  min.pct = 0.2
+)
+
+# View top markers
+head(
+  cluster6_markers[order(-cluster6_markers$avg_log2FC), ],
+  20
+)
+
+```
+```{r}
+Treg <- c(
+  "Foxp3",
+  "Il10",
+  "Itgb8",
+  "Klrg1"
+)
+
+```
+
+```{r}
+dotplot <- DotPlot(
+  sce,
+  features = Treg,
+  group.by = "seurat_clusters",
+  scale = FALSE
+) +
+  RotatedAxis() +
+  scale_color_viridis_c()
+
+dotplot
+
+```
+
+## Cluster7
+
+```{r}
+cluster7_markers <- FindMarkers(
+  sce,
+  ident.1 = 7,
+  ident.2 = NULL,
+  only.pos = TRUE,
+  logfc.threshold = 0.25,
+  min.pct = 0.2
+)
+
+# View top markers
+head(
+  cluster7_markers[order(-cluster7_markers$avg_log2FC), ],
+  20
+)
+
+```
+
+```{r}
+CD161_InnateLike_Tcells <- c(
+  "Klrb1a",
+  "Klrb1b",
+  "Tmem176b",
+  "Arrdc4",
+  "Serpine2"
+)
+
+```
+
+
+```{r}
+dotplot <- DotPlot(
+  sce,
+  features = CD161_InnateLike_Tcells,
+  group.by = "seurat_clusters",
+  scale = FALSE
+) +
+  RotatedAxis() +
+  scale_color_viridis_c()
+
+dotplot
+
+```
+
+## Cluster8
+
+```{r}
+cluster8_markers <- FindMarkers(
+  sce,
+  ident.1 = 8,
+  ident.2 = NULL,
+  only.pos = TRUE,
+  logfc.threshold = 0.25,
+  min.pct = 0.2
+)
+
+# View top markers
+head(
+  cluster8_markers[order(-cluster8_markers$avg_log2FC), ],
+  20
+)
+
+```
+```{r}
+GammaDelta_T17_cells <- c(
+  "Trgc1",
+  "Il17a",
+  "Il23r",
+  "Scart1",
+  "Blk"
+)
+
+```
+
+```{r}
+dotplot <- DotPlot(
+  sce,
+  features = GammaDelta_T17_cells,
+  group.by = "seurat_clusters",
+  scale = FALSE
+) +
+  RotatedAxis() +
+  scale_color_viridis_c()
+
+dotplot
+
+```
+
+## Cluster9
+
+```{r}
+cluster9_markers <- FindMarkers(
+  sce,
+  ident.1 = 9,
+  ident.2 = NULL,
+  only.pos = TRUE,
+  logfc.threshold = 0.25,
+  min.pct = 0.2
+)
+
+# View top markers
+head(
+  cluster9_markers[order(-cluster9_markers$avg_log2FC), ],
+  20
+)
+
+```
+```{r}
+Interferon_Stimulated_Tcells <- c(
+  "Ifit3",
+  "Ifit2",
+  "Mx1",
+  "Mx2",
+  "Rsad2",
+  "Cmpk2"
+)
+
+```
+
+```{r}
+dotplot <- DotPlot(
+  sce,
+  features = Interferon_Stimulated_Tcells,
+  group.by = "seurat_clusters",
+  scale = FALSE
+) +
+  RotatedAxis() +
+  scale_color_viridis_c()
+
+dotplot
+
+```
+
+
+
+```{r}
+# Count cells per cluster
+cluster_sizes <- table(sce$seurat_clusters)
+
+# Identify clusters with >= 100 cells
+clusters_keep <- names(cluster_sizes[cluster_sizes >= 100])
+
+# Subset Seurat object
+sce_filtered <- subset(
+  sce,
+  subset = seurat_clusters %in% clusters_keep
+)
+
+# Check result
+table(sce_filtered$seurat_clusters)
+
+```
+```{r}
+saveRDS(
+  sce_filtered,
+  file = "01_Clustering/sce_Tcells_res04_filtered_min100cells.rds"
+)
+
+```
+
+```{r}
+sce <- sce_filtered
+```
+
+# Step 4: Visualize
+
+# DOTPLOT
+```{r}
+marker_genes <- list(
+
+  # Exhausted CD8 T cells (cluster 0)
+  "Exhausted_CD8_Tcells" = c(
+    "Cd8a", "Cd8b1",
+    "Pdcd1", "Themis"
+  ),
+
+  # Naive CD8 T cells (cluster 1)
+  "Naive_CD8_Tcells" = c(
+    "Tcf7", "Ly6c2", "Sidt1",
+    "Fgf13"
+  ),
+
+  # NK cells (clusters 2 & 5)
+  "NK_cells" = c(
+    "Ncr1", "Tyrobp",
+    "Fcer1g", "Prf1"
+  ),
+  
+  
+  "CD4_Effector_Tcells" <- c(
+  "Cd4",
+  "Tnfsf8",
+  "Tnfsf11",
+  "Ramp3"
+  ),
+  
+
+  # Proliferating T cells (cluster 4)
+  "Proliferating_Tcells" = c(
+    "Mki67", "Top2a",
+    "Esco2", "Kif4"
+  ),
+
+  # Regulatory T cells (cluster 6)
+  "Treg" = c(
+    "Foxp3", "Il10",
+    "Itgb8", "Klrg1"
+  ),
+
+  # γδ T17 cells (cluster 8)
+  "GammaDelta_T17_cells" = c(
+    "Trgc1", "Il17a",
+    "Il23r", "Scart1",
+    "Blk"
+  ),
+
+  # Interferon-stimulated T cells (cluster 9)
+  "Interferon_Stimulated_Tcells" = c(
+    "Ifit3", "Ifit2",
+    "Mx1", "Mx2",
+    "Rsad2", "Cmpk2"
+  )
+)
+
+```
+
+```{r}
+# Generate comprehensive dotplot
+dotplot <- DotPlot(
+  sce,
+  features = marker_genes,
+  group.by = "seurat_clusters",
+  scale = FALSE
+) +
+  RotatedAxis() +
+  scale_color_gradient2(
+    low = "blue",
+    mid = "white",
+    high = "red"
+  ) +
+  ggtitle("T cell subtype marker expression")
+
+
+dotplot
+
+
+```
+
+
+
+# HEATMAP
+
+
+
+```{r}
+source("/mnt/home/lixuehan/Functions/root_generate_marker_heatmap.R")
+is.function(generate_marker_heatmap)
+```
+```{r}
+marker_genes <- list(
+
+  # Exhausted CD8 T cells (cluster 0)
+  "Exhausted_CD8_Tcells" = c(
+    "Cd8a", "Cd8b1",
+    "Pdcd1", "Themis"
+  ),
+
+  # Naive CD8 T cells (cluster 1)
+  "Naive_CD8_Tcells" = c(
+    "Tcf7", "Ly6c2", "Sidt1",
+    "Fgf13"
+  ),
+
+  # NK cells (clusters 2 & 5)
+  "NK_cells" = c(
+    "Ncr1", "Tyrobp",
+    "Fcer1g", "Prf1"
+  ),
+
+  # CD4 effector T cells (cluster 3)
+  "CD4_Effector_Tcells" = c(
+    "Cd4",
+    "Tnfsf8",
+    "Tnfsf11",
+    "Ramp3"
+  ),
+
+  # Proliferating T cells (cluster 4)
+  "Proliferating_Tcells" = c(
+    "Mki67", "Top2a",
+    "Esco2", "Kif4"
+  ),
+
+  # Regulatory T cells (cluster 6)
+  "Treg" = c(
+    "Foxp3", "Il10",
+    "Itgb8", "Klrg1"
+  ),
+
+  # γδ T17 cells (cluster 8)
+  "GammaDelta_T17_cells" = c(
+    "Trgc1", "Il17a",
+    "Il23r", "Scart1",
+    "Blk"
+  ),
+
+  # Interferon-stimulated T cells (cluster 9)
+  "Interferon_Stimulated_Tcells" = c(
+    "Ifit3", "Ifit2",
+    "Mx1", "Mx2"
+  )
+)
+
+```
+
+```{r}
+names(marker_genes)
+lengths(marker_genes)
+
+```
+```{r}
+marker_genes_filtered <- lapply(
+  marker_genes,
+  function(g) g[g %in% rownames(sce)]
+)
+marker_genes_filtered <- marker_genes_filtered[lengths(marker_genes_filtered) > 0]
+
+generate_marker_heatmap(
+  marker_genes = marker_genes_filtered,
+  seurat_obj   = sce,
+  group.by     = "seurat_clusters",
+  pdf.dir      = "04_Visualization",
+  pdf.prefix   = "Tcell_marker_heatmap",
+  object.name  = "clusters0_9"
+)
+
+```
+# Annotate the seurat object 
+
+
+## Final cluster → cell type definition (clusters 0–9 only)
+
+```{r}
+cluster_to_celltype <- c(
+  "0" = "Exhausted_CD8_Tcells",
+  "1" = "Naive_CD8_Tcells",
+  "2" = "NK_cells",
+  "3" = "CD4_Effector_Tcells",
+  "4" = "Proliferating_Tcells",
+  "5" = "NK_cells",
+  "6" = "Treg",
+  "7" = "NK_cells",
+  "8" = "GammaDelta_T17_cells",
+  "9" = "Interferon_Stimulated_Tcells"
+)
+
+```
+
+## Add cell type annotation to Seurat object (exactly once)
+
+```{r}
+sce$cell_type <- factor(
+  unname(cluster_to_celltype[as.character(sce$seurat_clusters)]),
+  levels = unique(cluster_to_celltype)
+)
+
+```
+
+```{r}
+Idents(sce) <- sce$cell_type
+```
+
+```{r}
+table(Idents(sce))
+```
+
+# UMAP and TSNE
+
+```{r}
+
+
+cell_type_colors <- c(
+  "Exhausted_CD8_Tcells"         = "#E5D2DD",
+  "Naive_CD8_Tcells"             = "#53A85F",
+  "NK_cells"                     = "#F1BB72",
+  "CD4_Effector_Tcells"          = "#F3B1A0",
+  "Proliferating_Tcells"         = "#D6E7A3",
+  "Treg"                         = "#57C3F3",
+  "GammaDelta_T17_cells"         = "#476D87",
+  "Interferon_Stimulated_Tcells" = "#9E9AC8"  # added 8th to cover all types
+)
+
+```
+
+```{r}
+# Dimensionality reduction with t-SNE and UMAP
+sce <- RunTSNE(sce, reduction="harmony", dims=1:pc.nums)
+sce <- RunUMAP(sce, reduction="harmony", dims=1:pc.nums)
+
+```
+
+## UMAP plots
+
+```{r}
+
+setwd("04_Visualization/")
+
+## UMAP plots (flipped orientation)
+plot1 <- DimPlot(
+  sce,
+  reduction = "umap",
+  group.by = "orig.ident",
+  raster = FALSE
+) +
+  ggtitle("By Sample") +
+  scale_x_reverse() +
+  scale_y_reverse()
+
+plot2 <- DimPlot(
+  sce,
+  reduction = "umap",
+  label = TRUE,
+  cols = cell_type_colors,
+  repel = TRUE
+) +
+  ggtitle("By Cell Type") +
+  scale_x_reverse() +
+  scale_y_reverse()
+
+plot3 <- DimPlot(
+  sce,
+  reduction = "umap",
+  group.by = "type",
+  raster = FALSE
+) +
+  ggtitle("By Treatment") +
+  scale_x_reverse() +
+  scale_y_reverse()
+
+## Combined plots
+combined_sample_type <- plot1 | plot2
+combined_treatment_type <- plot3 | plot2
+
+## Save combined UMAP PDFs
+ggsave(
+  "umap_by_sample_and_celltype_flipped.pdf",
+  plot = combined_sample_type,
+  width = 16,
+  height = 8
+)
+
+ggsave(
+  "umap_by_treatment_and_celltype_flipped.pdf",
+  plot = combined_treatment_type,
+  width = 16,
+  height = 8
+)
+
+## Save individual UMAPs
+ggsave("umap_by_sample_flipped.pdf", plot = plot1, width = 8, height = 8)
+ggsave("umap_by_celltype_flipped.pdf", plot = plot2, width = 8, height = 8)
+ggsave("umap_by_treatment_flipped.pdf", plot = plot3, width = 8, height = 8)
+
+setwd("..")
+
+```
+
+## TSNE plots
+
+```{r}
+
+setwd("04_Visualization/")
+
+## tSNE plots (flipped orientation)
+plot1 <- DimPlot(
+  sce,
+  reduction = "tsne",
+  group.by = "orig.ident",
+  raster = FALSE
+) +
+  ggtitle("By Sample") +
+  scale_x_reverse() +
+  scale_y_reverse()
+
+plot2 <- DimPlot(
+  sce,
+  reduction = "tsne",
+  label = TRUE,
+  cols = cell_type_colors,
+  repel = TRUE
+) +
+  ggtitle("By Cell Type") +
+  scale_x_reverse() +
+  scale_y_reverse()
+
+plot3 <- DimPlot(
+  sce,
+  reduction = "tsne",
+  group.by = "type",
+  raster = FALSE
+) +
+  ggtitle("By Treatment") +
+  scale_x_reverse() +
+  scale_y_reverse()
+
+## Combined plots
+combined_sample_type <- plot1 | plot2
+combined_treatment_type <- plot3 | plot2
+
+## Save combined tSNE PDFs
+ggsave(
+  "tsne_by_sample_and_celltype_flipped.pdf",
+  plot = combined_sample_type,
+  width = 16,
+  height = 8
+)
+
+ggsave(
+  "tsne_by_treatment_and_celltype_flipped.pdf",
+  plot = combined_treatment_type,
+  width = 16,
+  height = 8
+)
+
+## Save individual tSNEs
+ggsave("tsne_by_sample_flipped.pdf", plot = plot1, width = 8, height = 8)
+ggsave("tsne_by_celltype_flipped.pdf", plot = plot2, width = 8, height = 8)
+ggsave("tsne_by_treatment_flipped.pdf", plot = plot3, width = 8, height = 8)
+
+setwd("..")
+
+```
+
+# Step 5: Composition Analysis
+
+```{r}
+sce.res04.final.Tcells <- readRDS("/mnt/home/lixuehan/Sce_Project/GJ24541/V3_Analysis/13_Tcells/sce_Tcells_res04_clusters_final_annotated.rds")
+table(sce.res04.final.Tcells$cell_type)
+```
+```{r}
+sce <- sce.res04.final.Tcells
+```
+
+```{r}
+getwd()
+```
+
+
+```{r}
+# ----------------------------------------------------------#
+# Step 5: Composition Analysis (T cells)
+# ----------------------------------------------------------#
+
+setwd("05_Composition_Analysis")
+
+# ----------------------------------------------------------#
+# Prepare metadata
+# ----------------------------------------------------------#
+
+sample_order <- c(
+  "NC_01", "NC_02", "NC_03", 
+  "Bi_PD1_01", "Bi_PD1_02", "Bi_PD1_03",
+  "RT_PD1_01", "RT_PD1_02", "RT_PD1_03",
+  "RT_Bi_PD1_01", "RT_Bi_PD1_02", "RT_Bi_PD1_03"
+)
+
+treatment_order <- c("NC", "Bi_PD1", "RT_PD1", "RT_Bi_PD1")
+
+sce@meta.data$orig.ident <- factor(
+  sce@meta.data$orig.ident,
+  levels = sample_order
+)
+
+sce@meta.data$type <- gsub("_\\d+$", "", sce@meta.data$orig.ident)
+sce@meta.data$type <- factor(
+  sce@meta.data$type,
+  levels = treatment_order
+)
+
+# IMPORTANT:
+# Do NOT coerce cell_type to factor here
+metadata <- sce@meta.data
+
+# ----------------------------------------------------------#
+# Composition by sample
+# ----------------------------------------------------------#
+
+cell_type_ratios_sample <- metadata %>%
+  group_by(orig.ident, cell_type) %>%
+  summarise(count = n(), .groups = "drop") %>%
+  group_by(orig.ident) %>%
+  mutate(ratio = count / sum(count))
+
+cell_type_ratios_sample$orig.ident <- factor(
+  cell_type_ratios_sample$orig.ident,
+  levels = sample_order
+)
+
+# ----------------------------------------------------------#
+# Composition by treatment
+# ----------------------------------------------------------#
+
+cell_type_ratios_treatment <- metadata %>%
+  group_by(type, cell_type) %>%
+  summarise(count = n(), .groups = "drop") %>%
+  group_by(type) %>%
+  mutate(ratio = count / sum(count))
+
+cell_type_ratios_treatment$type <- factor(
+  cell_type_ratios_treatment$type,
+  levels = treatment_order
+)
+
+# ----------------------------------------------------------#
+# Save composition tables
+# ----------------------------------------------------------#
+
+write.csv(
+  cell_type_ratios_sample,
+  "composition_Tcell_by_sample.csv",
+  row.names = FALSE
+)
+
+write.csv(
+  cell_type_ratios_treatment,
+  "composition_Tcell_by_treatment.csv",
+  row.names = FALSE
+)
+
+# ----------------------------------------------------------#
+# Stacked bar plot function (macrophage style)
+# ----------------------------------------------------------#
+
+create_stacked_bar <- function(data, x_var, title, x_label) {
+  ggplot(data, aes_string(x = x_var, y = "ratio", fill = "cell_type")) +
+    geom_bar(stat = "identity") +
+    geom_text(
+      aes(label = scales::percent(ratio, accuracy = 0.1)),
+      position = position_stack(vjust = 0.5),
+      size = 3
+    ) +
+    scale_fill_manual(values = cell_type_colors) +
+    theme_classic() +
+    labs(title = title, x = x_label, y = "Proportion") +
+    theme(
+      axis.text.x = element_text(angle = 45, hjust = 1, size = 10),
+      axis.text.y = element_text(size = 10),
+      axis.title = element_text(size = 12),
+      plot.title = element_text(size = 14),
+      legend.position = "right"
+    )
+}
+
+# ----------------------------------------------------------#
+# Generate plots
+# ----------------------------------------------------------#
+
+stacked_bar_plot_sample <- create_stacked_bar(
+  cell_type_ratios_sample,
+  "orig.ident",
+  "T cell subtype composition across samples",
+  "Sample"
+)
+
+stacked_bar_plot_treatment <- create_stacked_bar(
+  cell_type_ratios_treatment,
+  "type",
+  "T cell subtype composition across treatments",
+  "Treatment"
+)
+
+# ----------------------------------------------------------#
+# Save plots
+# ----------------------------------------------------------#
+
+ggsave(
+  "stacked_Tcell_subtype_by_sample.pdf",
+  plot = stacked_bar_plot_sample,
+  width = 14, height = 8
+)
+
+ggsave(
+  "stacked_Tcell_subtype_by_treatment.pdf",
+  plot = stacked_bar_plot_treatment,
+  width = 10, height = 8
+)
+
+# ----------------------------------------------------------#
+# Versions without legend
+# ----------------------------------------------------------#
+
+ggsave(
+  "stacked_Tcell_subtype_by_sample_nolegend.pdf",
+  plot = stacked_bar_plot_sample + theme(legend.position = "none"),
+  width = 12, height = 8
+)
+
+ggsave(
+  "stacked_Tcell_subtype_by_treatment_nolegend.pdf",
+  plot = stacked_bar_plot_treatment + theme(legend.position = "none"),
+  width = 8, height = 8
+)
+
+cat("Step 5: T cell composition analysis completed. Outputs saved in 05_Composition_Analysis/\n")
+
+setwd("..")
+
+
+```
+
+
+```{r}
+table(is.na(metadata$cell_type))
+
+```
+
+
+
+
+
+```{r}
+
+# ----------------------------------------------------------#
+# Step 5: Composition Analysis (T cells)
+# ----------------------------------------------------------#
+
+setwd("05_Composition_Analysis")
+
+# Prepare metadata
+sample_order <- c("NC_01", "NC_02", "NC_03", 
+                  "Bi_PD1_01", "Bi_PD1_02", "Bi_PD1_03",
+                  "RT_PD1_01", "RT_PD1_02", "RT_PD1_03",
+                  "RT_Bi_PD1_01", "RT_Bi_PD1_02", "RT_Bi_PD1_03")
+
+treatment_order <- c("NC", "Bi_PD1", "RT_PD1", "RT_Bi_PD1")
+
+sce@meta.data$orig.ident <- factor(
+  sce@meta.data$orig.ident,
+  levels = sample_order
+)
+
+sce@meta.data$type <- gsub("_\\d+$", "", sce@meta.data$orig.ident)
+sce@meta.data$type <- factor(
+  sce@meta.data$type,
+  levels = treatment_order
+)
+
+# 🔒 ensure cell_type order matches color vector
+sce@meta.data$cell_type <- factor(
+  sce@meta.data$cell_type,
+  levels = names(cell_type_colors)
+)
+
+metadata <- sce@meta.data
+
+# ----------------------------------------------------------#
+# Composition by sample
+# ----------------------------------------------------------#
+cell_type_ratios_sample <- metadata %>%
+  group_by(orig.ident, cell_type) %>%
+  summarise(count = n(), .groups = "drop") %>%
+  group_by(orig.ident) %>%
+  mutate(ratio = count / sum(count))
+
+cell_type_ratios_sample$orig.ident <- factor(
+  cell_type_ratios_sample$orig.ident,
+  levels = sample_order
+)
+
+# ----------------------------------------------------------#
+# Composition by treatment
+# ----------------------------------------------------------#
+cell_type_ratios_treatment <- metadata %>%
+  group_by(type, cell_type) %>%
+  summarise(count = n(), .groups = "drop") %>%
+  group_by(type) %>%
+  mutate(ratio = count / sum(count))
+
+cell_type_ratios_treatment$type <- factor(
+  cell_type_ratios_treatment$type,
+  levels = treatment_order
+)
+
+# Save composition tables
+write.csv(cell_type_ratios_sample,
+          "composition_Tcell_by_sample.csv",
+          row.names = FALSE)
+
+write.csv(cell_type_ratios_treatment,
+          "composition_Tcell_by_treatment.csv",
+          row.names = FALSE)
+
+# ----------------------------------------------------------#
+# Stacked bar plot function
+# ----------------------------------------------------------#
+create_stacked_bar <- function(data, x_var, title, x_label) {
+  ggplot(data, aes_string(x = x_var, y = "ratio", fill = "cell_type")) +
+    geom_bar(stat = "identity") +
+    scale_fill_manual(values = cell_type_colors, drop = FALSE) +
+    theme_classic() +
+    labs(title = title, x = x_label, y = "Proportion") +
+    theme(
+      axis.text.x = element_text(angle = 45, hjust = 1, size = 10),
+      axis.text.y = element_text(size = 10),
+      axis.title = element_text(size = 12),
+      plot.title = element_text(size = 14),
+      legend.position = "right"
+    )
+}
+
+# ----------------------------------------------------------#
+# Generate plots
+# ----------------------------------------------------------#
+stacked_bar_plot_sample <- create_stacked_bar(
+  cell_type_ratios_sample,
+  "orig.ident",
+  "T cell subtype composition across samples",
+  "Sample"
+)
+
+stacked_bar_plot_treatment <- create_stacked_bar(
+  cell_type_ratios_treatment,
+  "type",
+  "T cell subtype composition across treatments",
+  "Treatment"
+)
+
+# Save plots
+ggsave("stacked_Tcell_subtype_by_sample.pdf",
+       plot = stacked_bar_plot_sample,
+       width = 14, height = 8)
+
+ggsave("stacked_Tcell_subtype_by_treatment.pdf",
+       plot = stacked_bar_plot_treatment,
+       width = 10, height = 8)
+
+# ----------------------------------------------------------#
+# Versions without legend
+# ----------------------------------------------------------#
+ggsave("stacked_Tcell_subtype_by_sample_nolegend.pdf",
+       plot = stacked_bar_plot_sample + theme(legend.position = "none"),
+       width = 12, height = 8)
+
+ggsave("stacked_Tcell_subtype_by_treatment_nolegend.pdf",
+       plot = stacked_bar_plot_treatment + theme(legend.position = "none"),
+       width = 8, height = 8)
+
+cat("Step 5: T cell composition analysis completed. Outputs saved in 05_Composition_Analysis/\n")
+
+setwd("..")
+
+```
+
+# FINAL: Save the annotated Seurat object
+
+```{r}
+saveRDS(
+  sce,
+  file = "sce_Tcells_res04_clusters_final_annotated.rds"
+)
+
+```

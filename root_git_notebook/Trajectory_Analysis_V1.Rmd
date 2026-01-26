@@ -1,0 +1,2608 @@
+---
+title: "25_12_2025_Trajectory_Analysis"
+author: "Xuehan Li"
+date: "2025-12-25"
+output: html_document
+---
+
+------------------------------------------------------------------------
+# Change Log
+
+20251225 
+1. Add DDRtree for reduction method
+2. Only use the residualModelFormulaStr of orig.ident is the branches are so much to analysis and there is no wanted info inside (no group comparison)  
+3. Change the parameter for function differentialGeneTest 
+
+20251226
+1. Add gene trajectory
+2. Add reorder the MONOCLE2 heatmap by pheatmap and assign color 
+
+20251229
+1. Adjust with the header and description
+
+
+
+# Overview
+
+This R Markdown document performs trajectory inference and pseudotime analysis of macrophage subpopulations using **Monocle2**, starting from a curated Seurat object. The workflow includes data preprocessing, differential gene testing, trajectory construction with DDRTree, pseudotime visualization, state composition analysis, root validation, heatmap-based gene dynamics exploration, and downstream functional enrichment.
+
+
+# Analysis Scope and Design Notes
+
+This analysis focuses on identifying genes that define macrophage cell states and their progression along pseudotime. Differential gene testing is primarily performed at the cell-type level, with treatment effects explored through state composition and pseudotime distribution rather than interaction-based modeling.
+
+Trajectory roots are evaluated using both biological priors and CytoTRACE2 to ensure robustness. Heatmaps are generated using Monocle2 defaults and further refined with pheatmap to allow controlled cluster ordering and annotation without altering the underlying gene clustering logic.
+
+
+
+# Setup
+
+## Directory
+
+```{r}
+getwd()
+```
+
+```{r}
+OUTDIR <- getwd()
+```
+
+## Load necessary libararies
+
+```{r}
+library(monocle)
+
+library(pacman)
+pacman::p_load(Seurat, dplyr, ggplot2, magrittr, gtools, stringr, Matrix, tidyverse,
+               patchwork, data.table, RColorBrewer, ggpubr, ggsci, SCP, SingleR,
+               pheatmap, multtest, metap)
+
+```
+
+
+## Data Preparation
+Description of input Seurat objects, filtering of unwanted clusters, proportional subsampling, and object saving for reproducibility.
+
+### Loading object
+
+```{r}
+sce.macro <- readRDS("/mnt/home/lixuehan/Sce_Project/GJ24541/V3_Analysis/04_Macro/macrophage_subtype_annotated.rds")
+
+```
+
+```{r}
+sce <- sce.macro
+dim(sce)
+```
+```{r}
+table(sce$cell_type)
+```
+```{r}
+clusters_to_remove <- c(
+  "Sema3a_Macrophages",
+  "H2_Macrophages",
+  "S100a8_Macrophages"
+)
+
+sce <- subset(
+  sce,
+  subset = !cell_type %in% clusters_to_remove
+)
+
+table(sce$cell_type)
+```
+
+### Subset Object
+
+```{r}
+source("/mnt/home/lixuehan/Functions/subset_seurat_proportional.R"
+)
+
+```
+
+```{r}
+sce.subset <- subset_seurat_proportional(seurat_obj = sce,
+                                         target_cells = 7000,
+                                         min_cluster_size = 1200)
+```
+
+### Save the subset object for reproducable
+
+```{r}
+outdir <- "seurat_objects"
+dir.create(outdir, showWarnings = FALSE, recursive = TRUE)
+
+rds_file <- file.path(
+  outdir,
+  "Macrophages_C1q_S100a11_Isg15_Prolif_noSema3a_noH2_noS100a8.rds"
+)
+
+saveRDS(sce.subset, file = rds_file)
+
+cat("✅ Seurat object saved to:\n")
+cat(normalizePath(rds_file), "\n")
+cat("📦 File size:", file.info(rds_file)$size, "bytes\n")
+
+
+```
+
+### Load the subset object
+```{r}
+sce.subset <- readRDS("/mnt/home/lixuehan/Sce_Project/GJ24541/V3_Analysis/19_V3_V3_DDR_Trajectory/seurat_objects/Macrophages_C1q_S100a11_Isg15_Prolif_noSema3a_noH2_noS100a8.rds")
+
+```
+
+```{r}
+sce <- sce.subset
+dim(sce)
+```
+
+```{r}
+table(sce$cell_type)
+```
+
+# Construction of Monocle CellDataSet
+Details on conversion from Seurat to Monocle format, normalization, dispersion estimation, and metadata handling.
+
+```{r}
+set.seed(1234)
+
+# Create CellDataSet object
+ct <- sce@assays$RNA$counts
+
+# Gene annotation
+gene_ann <- data.frame(
+  gene_short_name = row.names(ct),
+  row.names = row.names(ct)
+)
+fd <- new("AnnotatedDataFrame", data = gene_ann)
+
+# Clinical information
+pd <- new("AnnotatedDataFrame", data = sce@meta.data)
+
+# New CellDataSet object
+sc_cds <- newCellDataSet(
+  ct,
+  phenoData = pd,
+  featureData = fd,
+  expressionFamily = negbinomial.size(),
+  lowerDetectionLimit = 1
+)
+
+# Estimate size factors for normalization
+sc_cds <- estimateSizeFactors(sc_cds)
+
+# Estimate dispersions to identify highly variable genes
+sc_cds <- estimateDispersions(sc_cds)
+```
+
+## Metadata and Factor Handling
+
+```{r}
+pData(sc_cds)$cell_type  <- factor(pData(sc_cds)$cell_type)
+pData(sc_cds)$orig.ident <- factor(pData(sc_cds)$orig.ident)
+
+table(pData(sc_cds)$cell_type)
+table(pData(sc_cds)$orig.ident)
+table(pData(sc_cds)$type)
+```
+
+# Differential Gene Testing for Trajectory Ordering 
+Explanation of model selection, variables tested, rationale for reduced vs full models, and criteria for selecting ordering genes.
+
+
+*!!!* Check of the varibale used here carefully HAVE TO FIT YOUR AIM 
+
+*differentialGeneTest()* performs a likelihood ratio test (LRT):
+
+Does adding cell_type:type interaction significantly improve the model for this gene?
+
+!!! Only for this time 
+1️⃣ Which genes define different macrophage cell types?
+2️⃣ Within ONE specific cell type (e.g. ISG15 macrophages), how does treatment change gene expression?
+
+
+```{r}
+# Differential gene expression analysis
+
+# First need to check how many CPU is available on the server
+# $ nproc
+
+diff_test_res <- differentialGeneTest(
+  sc_cds,
+  fullModelFormulaStr    = "~ cell_type",
+  reducedModelFormulaStr = "~ 1",
+  cores = 30
+)
+
+
+# If ONLY want to test the difference of the celltype 
+# diff_test_res <- differentialGeneTest(sc_cds,
+#                                       fullModelFormulaStr = " ~ cell_type + orig.ident",
+#                                       reducedModelFormulaStr = " ~ orig.ident",
+#                                       cores = 30)
+
+# Filter genes for ordering based on q-value
+ordering_genes <- row.names(subset(diff_test_res, qval < 0.01))
+
+# Continue with further analysis using ordering_genes
+
+#查看基因，筛选适合用于排序的，设置为排序要使用的基因
+head(ordering_genes)
+length(ordering_genes)
+
+# 设置用于排序的基因
+sc_cds <- setOrderingFilter(sc_cds, ordering_genes)
+# 画出选择的基因
+plot_ordering_genes(sc_cds)
+
+
+# plot_ordering_genes画的图纵坐标是基因表达量的变异性（离散性）,横坐标是每个基因在所有细胞种的平均表达量。
+# 红线表示Monocle2基于横纵坐标的关系拟合的变异期望值，为用于排序的基因是黑色，其他基因是灰色。
+
+# Update igraph package
+# install.packages("igraph")
+```
+
+```{r}
+sc_cds
+```
+# Trajectory Inference and Pseudotime Ordering
+
+```{r}
+
+# Detect expressed genes per cell (IMPORTANT)
+sc_cds <- detectGenes(sc_cds, min_expr = 1)
+
+# 对细胞进行降维和去批次，常用于将高维的基因表达数据转换为低维（如 2D）空间，便于可视化和后续分析
+sc_cds <- reduceDimension(
+  sc_cds,
+  reduction_method = "DDRTree",
+  residualModelFormulaStr = "~num_genes_expressed"
+)
+# 根据降维后的数据和排 序基因，进行细胞的拟时序排序，推断细胞在轨迹中的位置
+sc_cds <- orderCells(sc_cds)
+
+
+# !!! Only use this if there are lots of branch 
+# sc_cds <- reduceDimension(
+#   sc_cds,
+#   reduction_method = "DDRTree",
+#   max_components = 2,
+#   norm_method = "log",
+#   residualModelFormulaStr = "~ num_genes_expressed + orig.ident"
+# )
+# 根据降维后的数据和排 序基因，进行细胞的拟时序排序，推断细胞在轨迹中的位置
+# sc_cds <- orderCells(sc_cds)
+```
+
+# Set color and type
+```{r}
+# Verify the order
+table(pData(sc_cds)$type)
+table(pData(sc_cds)$cell_type)
+```
+
+```{r}
+cell_type_colors <- c(
+  "C1q_Macrophages" = "#8dd3c7",           # Light teal (cluster 0)
+  "S100a11_Macrophages" = "#f6bcfd",       # Pale yellow (cluster 1)
+  "Isg15_Macrophages" = "#bebada",         # Lavender (cluster 2)
+  "Proliferating_Macrophages" = "#fb8072" # Salmon pink (cluster 3)
+)
+
+# Define the desired order
+type_order <- c("NC", "Bi_PD1","RT_PD1","RT_Bi_PD1")
+
+# Convert the type column to factor with specified order in pData
+pData(sc_cds)$type <- factor(pData(sc_cds)$type, levels = type_order)
+
+
+treatment_colors <- c(
+  "NC"        = "#84c3b7",
+  "Bi_PD1"    = "pink",
+  "RT_PD1"    = "skyblue",
+  "RT_Bi_PD1" = "#f57c6e"
+)
+
+```
+
+# Save the Rdata 
+```{r}
+
+#对比一下单样本和多样本的数据，differentialGeneTest和reduceDimension不一样，要考虑样本。因为我们是从count开始构建CellDataSet对象的，在seurat里面做的批次整合已经无效了，在monocle里面需要重新去除批次效应。
+
+# Save the entire workspace to an .RData file in current directory
+save.image(
+  file = "DDRTree_Macrophages_AllTypes_NC_BiPD1_RTPD1_RTBIPD1_workspace.RData"
+)
+```
+
+# Load the Rdata
+
+```{r, warning=FALSE}
+load("/mnt/home/lixuehan/Sce_Project/GJ24541/V3_Analysis/19_V3_V3_DDR_Trajectory_noSema3a_noH2_noS100a8/DDRTree_Macrophages_AllTypes_NC_BiPD1_RTPD1_RTBIPD1_workspace.RData")
+
+```
+
+# Root Selection Considerations
+ 
+## Tree of the state 
+```{r}
+# Generate the plot
+p_tree <- plot_complex_cell_trajectory(
+  sc_cds,
+  x = 1,
+  y = 2
+)
+
+p_tree
+
+```
+
+
+## State_Subcluster_Percentage_Barplot
+```{r}
+p_state_bar <- ggplot(
+  percent_df,
+  aes(
+    x = State,
+    y = percent,
+    fill = Subcluster
+  )
+) +
+  geom_col(
+    position = position_dodge(width = 0.8),
+    width = 0.7,
+    color = "black",
+    linewidth = 0.2
+  ) +
+  scale_y_continuous(
+    limits = c(0, 100),
+    labels = scales::percent_format(scale = 1)
+  ) +
+  labs(
+    x = NULL,
+    y = "Percentage of cells",
+    fill = "Cell type"
+  ) +
+  scale_fill_manual(values = cell_type_colors) +   # ✅ HERE
+  theme_classic(base_size = 12) +
+  theme(
+    axis.text.x  = element_text(size = 11),
+    axis.text.y  = element_text(size = 11),
+    axis.title.y = element_text(size = 12),
+    legend.title = element_text(size = 11),
+    legend.text  = element_text(size = 10),
+    legend.position = "right"
+  )
+
+p_state_bar
+```
+
+## Celltype Pseudotime ridge plot
+
+```{r}
+df <- data.frame(
+  Pseudotime = pData(sc_cds)$Pseudotime,
+  cell_type  = pData(sc_cds)$cell_type,
+  type       = pData(sc_cds)$type
+)
+
+df$type <- factor(df$type, levels = type_order)
+df$cell_type <- factor(df$cell_type, levels = names(cell_type_colors))
+
+
+pdf("Pseudotime_Distribution_Macrophage_Subclusters.pdf",
+    width = 8, height = 5)
+
+ggplot(df, aes(
+  x = Pseudotime,
+  y = cell_type,
+  fill = cell_type
+)) +
+  ggridges::geom_density_ridges(
+    scale = 1.3,
+    alpha = 0.7,
+    color = "white",
+    linewidth = 0.3
+  ) +
+  scale_fill_manual(values = cell_type_colors) +
+  theme_classic2() +
+  labs(
+    x = "Pseudotime",
+    y = NULL,
+    fill = "Cell type",
+    title = "Pseudotime Distributions of Macrophage Subclusters"
+  )
+
+dev.off()
+
+```
+
+```{r}
+
+pstate <- plot_cell_trajectory(sc_cds, color_by = "State",size=1,show_backbone=TRUE)
+
+
+library(ggsci)
+p1 <- plot_cell_trajectory(sc_cds, color_by = "State",size=1,show_backbone=TRUE)
+
+
+p2 = plot_cell_trajectory(sc_cds, color_by = 'Pseudotime')
+
+
+# if no pioir knowledge could use cytotrace to check the root
+# Define your custom colors
+# Update cluster colors for macrophage cell types
+# Define colors for the actual celltypes in your data
+
+
+p3 <- plot_cell_trajectory(sc_cds, color_by = 'cell_type') +
+  scale_color_manual(values = cluster_colors)
+p3 = plot_cell_trajectory(sc_cds, color_by = 'cell_type')  + scale_color_npg()
+
+
+p4 = plot_cell_trajectory(sc_cds, color_by = 'type')  + scale_color_npg()
+
+
+library(patchwork)
+patch_plot <- p2+p1/p3
+patch_plot
+
+ggsave("patch_plot.pdf", plot = patch_plot, width = 15, height = 8)
+
+```
+
+## Root validation (CytoTRACE / markers)
+
+### CytoTRACE2-Based Potency Assessment=======
+
+```{r}
+# 单细胞拟时序分析中常使用Monocle工具来推断不同细胞类群之间的分化轨迹，
+# 但是这个软件无法判断这些细胞的起点，
+# 即找不出分化程度最低(干性最高)的组细胞亚群。
+
+library(CytoTRACE2)
+library(tidyverse)
+library(paletteer)
+library(BiocParallel)
+
+cytotrace2_res <- cytotrace2(sce, #seurat对象
+                             is_seurat = TRUE,
+                             slot_type = "counts", #counts和data都可以
+                             species = 'mouse')#物种要选择，默认是小鼠 # human
+
+
+class(cytotrace2_res)
+
+annotation <- data.frame(phenotype = sce@meta.data$cell_type) %>%
+  set_rownames(., colnames(sce))
+
+# plotting-一次性生成多个图，然后储存在一个list，用$查看即可
+plots <- plotData(cytotrace2_result = cytotrace2_res,
+                  annotation = annotation,
+                  is_seurat = TRUE)
+
+
+plots$CytoTRACE2_UMAP
+ggsave("CytoTRACE2_UMAP.pdf",  width = 9, height = 7, dpi = 300)
+plots$CytoTRACE2_Potency_UMAP
+ggsave("CytoTRACE2_Potency_UMAP.pdf",  width = 9, height = 7, dpi = 300)
+plots$CytoTRACE2_Relative_UMAP
+ggsave("CytoTRACE2_Relative_UMAP.pdf",  width = 9, height = 7, dpi = 300)
+plots$Phenotype_UMAP
+ggsave("Phenotype_UMAP.pdf",  width = 9, height = 7, dpi = 300)
+
+
+plots$CytoTRACE2_Boxplot_byPheno +
+  theme(
+    axis.text.x = element_text(
+      angle = 45,
+      hjust = 1,
+      vjust = 1
+    )
+  )
+
+ggsave("CytoTRACE2_Boxplot_byPheno.pdf",  width = 12, height = 7, dpi = 300)
+
+# Compare tissue type
+# Check the structure of cytotrace2_res to find the correct slot for scores and rownames
+str(cytotrace2_res)
+
+# If cytotrace2_res$CytoTRACE2_Score is a named vector, use names() to match
+cell_names <- names(cytotrace2_res$CytoTRACE2_Score)
+tissue_type <- sce@meta.data$treatment_stage
+
+cytotrace2_df <- data.frame(
+  CytoTRACE2 = cytotrace2_res@meta.data$CytoTRACE2_Score,
+  type = cytotrace2_res@meta.data$type,
+  cell_type = cytotrace2_res@meta.data$cell_type,
+  row.names = rownames(cytotrace2_res@meta.data)
+)
+
+
+# Plot
+library(ggplot2)
+ggplot(cytotrace2_df, aes(x = type, y = CytoTRACE2, fill = type)) +
+  geom_boxplot() +
+  labs(title = "CytoTRACE2 Scores by Tissue Type", x = "Tissue Type", y = "CytoTRACE2 Score") +
+  theme_minimal()
+
+# Add cell type to the data frame
+cytotrace2_df$cell_type <- sce@meta.data$cell_type
+
+# Plot: tissue type on x-axis, color by cell type, or facet by cell type
+library(ggplot2)
+ggplot(cytotrace2_df, aes(x = type, y = CytoTRACE2, fill = cell_type)) +
+  geom_boxplot(position = position_dodge(width = 0.8)) +
+  labs(title = "CytoTRACE2 Scores by Tissue Type and Cell Type",
+       x = "Tissue Type", y = "CytoTRACE2 Score", fill = "Cell Type") +
+  theme_minimal()
+ggsave("CytoTRACE2 Scores by Tissue Type and Cell Type.pdf",device = "pdf",width = 8,height = 9)
+
+
+dev.off()
+```
+
+*if have proliferating cluster then could also put that cluster as the start state*
+
+# (Optional) Root reselection 
+
+```{r}
+sc_cds <- orderCells(sc_cds, root_state = 2)
+
+```
+# Save the Rdata 
+```{r}
+
+#对比一下单样本和多样本的数据，differentialGeneTest和reduceDimension不一样，要考虑样本。因为我们是从count开始构建CellDataSet对象的，在seurat里面做的批次整合已经无效了，在monocle里面需要重新去除批次效应。
+
+# Save the entire workspace to an .RData file in current directory
+save.image(
+  file = "ROOT_DDRTree_Macrophages_AllTypes_NC_BiPD1_RTPD1_RTBIPD1_workspace.RData"
+)
+```
+
+# Load the Rdata
+
+```{r, warning=FALSE}
+load("/mnt/home/lixuehan/Sce_Project/GJ24541/V3_Analysis/19_V3_V3_DDR_Trajectory_noSema3a_noH2_noS100a8/ROOT_DDRTree_Macrophages_AllTypes_NC_BiPD1_RTPD1_RTBIPD1_workspace.RData")
+
+```
+# Pseudotime Distribution Analysis
+
+## Check of the data format
+```{r}
+colnames(pData(sc_cds))
+```
+## State faceted cell clusters
+
+```{r}
+# Checking of if root cell is correct 
+plot_cell_trajectory(sc_cds,color_by = "cell_type")+facet_wrap(~cell_type,nrow=1)
+ggsave("celltypeb.pdf",device = "pdf",width = 21,height = 9,units = c("cm"))
+
+```
+## Tree of the state 
+```{r}
+# Generate the plot
+p_tree <- plot_complex_cell_trajectory(
+  sc_cds,
+  x = 1,
+  y = 2
+)
+
+# Define the output filename (directly in the current directory)
+output_pdf <- "00_Trajectory_State_Tree.pdf"
+
+# Save the plot to PDF
+ggsave(
+  filename = output_pdf,
+  plot = p_tree,
+  width = 6,
+  height = 5
+)
+
+# Print where the PDF is saved
+cat("✅ Plot saved to:\n", normalizePath(output_pdf), "\n")
+
+```
+
+
+## State-wise Cell Composition Across Treatments and Cell Types
+```{r}
+library(ggplot2)
+library(scales)
+
+## ============================================================
+## Output directory (unchanged)
+## ============================================================
+out_dir <- "trajectory_state_barplots"
+dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
+
+## ============================================================
+## Ensure factor order
+## ============================================================
+percent_df$State <- factor(
+  percent_df$State,
+  levels = sort(unique(percent_df$State))
+)
+
+## ============================================================
+## 1) GROUPED bar plot
+##    fill = Subcluster → cell_type_colors
+##    facet = Type
+## ============================================================
+p_celltype_by_type <- ggplot(
+  percent_df,
+  aes(x = State, y = percent, fill = Subcluster)
+) +
+  geom_col(
+    position = position_dodge(width = 0.8),
+    width = 0.7,
+    color = "black",
+    linewidth = 0.2
+  ) +
+  facet_wrap(~ Type, nrow = 1) +
+  scale_y_continuous(
+    limits = c(0, 100),
+    labels = percent_format(scale = 1)
+  ) +
+  scale_fill_manual(values = cell_type_colors) +
+  labs(
+    x = "Monocle State",
+    y = "Percentage of cells",
+    fill = "Cell type"
+  ) +
+  theme_classic(base_size = 12) +
+  theme(
+    strip.text = element_text(face = "bold"),
+    legend.position = "right"
+  )
+
+file_plot1 <- file.path(
+  out_dir,
+  "Barplot_State_CellTypeComposition_FacetedBy_Treatment.pdf"
+)
+
+ggsave(file_plot1, p_celltype_by_type, width = 12, height = 4)
+cat("✅ Saved:\n", normalizePath(file_plot1), "\n\n")
+
+## ============================================================
+## 2) GROUPED bar plot
+##    fill = Type → treatment_colors
+##    facet = Subcluster
+## ============================================================
+p_treatment_by_celltype <- ggplot(
+  percent_df,
+  aes(x = State, y = percent, fill = Type)
+) +
+  geom_col(
+    position = position_dodge(width = 0.8),
+    width = 0.7,
+    color = "black",
+    linewidth = 0.2
+  ) +
+  facet_wrap(~ Subcluster, scales = "free_y") +
+  scale_y_continuous(
+    limits = c(0, 100),
+    labels = percent_format(scale = 1)
+  ) +
+  scale_fill_manual(values = treatment_colors) +
+  labs(
+    x = "Monocle State",
+    y = "Percentage of cells",
+    fill = "Treatment"
+  ) +
+  theme_classic(base_size = 12) +
+  theme(
+    strip.text = element_text(face = "bold"),
+    legend.position = "right"
+  )
+
+file_plot2 <- file.path(
+  out_dir,
+  "Barplot_State_TreatmentComposition_FacetedBy_CellType.pdf"
+)
+
+ggsave(file_plot2, p_treatment_by_celltype, width = 14, height = 6)
+cat("✅ Saved:\n", normalizePath(file_plot2), "\n\n")
+
+## ============================================================
+## 3) STACKED bar plot
+##    fill = Subcluster → cell_type_colors
+##    facet = Type
+## ============================================================
+p_celltype_by_type_stacked <- ggplot(
+  percent_df,
+  aes(x = State, y = percent, fill = Subcluster)
+) +
+  geom_col(
+    position = "stack",
+    width = 0.7,
+    color = "black",
+    linewidth = 0.2
+  ) +
+  facet_wrap(~ Type, nrow = 1) +
+  scale_y_continuous(
+    limits = c(0, 100),
+    labels = percent_format(scale = 1)
+  ) +
+  scale_fill_manual(values = cell_type_colors) +
+  labs(
+    x = "Monocle State",
+    y = "Percentage of cells",
+    fill = "Cell type"
+  ) +
+  theme_classic(base_size = 12) +
+  theme(
+    strip.text = element_text(face = "bold"),
+    legend.position = "right"
+  )
+
+file_plot3 <- file.path(
+  out_dir,
+  "StackedBarplot_State_CellTypeComposition_FacetedBy_Treatment.pdf"
+)
+
+ggsave(file_plot3, p_celltype_by_type_stacked, width = 12, height = 4)
+cat("✅ Saved:\n", normalizePath(file_plot3), "\n\n")
+
+## ============================================================
+## 4) STACKED bar plot
+##    fill = Type → treatment_colors
+##    facet = Subcluster
+## ============================================================
+p_treatment_by_celltype_stacked <- ggplot(
+  percent_df,
+  aes(x = State, y = percent, fill = Type)
+) +
+  geom_col(
+    position = "stack",
+    width = 0.7,
+    color = "black",
+    linewidth = 0.2
+  ) +
+  facet_wrap(~ Subcluster, scales = "free_y") +
+  scale_y_continuous(
+    limits = c(0, 100),
+    labels = percent_format(scale = 1)
+  ) +
+  scale_fill_manual(values = treatment_colors) +
+  labs(
+    x = "Monocle State",
+    y = "Percentage of cells",
+    fill = "Treatment"
+  ) +
+  theme_classic(base_size = 12) +
+  theme(
+    strip.text = element_text(face = "bold"),
+    legend.position = "right"
+  )
+
+file_plot4 <- file.path(
+  out_dir,
+  "StackedBarplot_State_TreatmentComposition_FacetedBy_CellType.pdf"
+)
+
+ggsave(file_plot4, p_treatment_by_celltype_stacked, width = 14, height = 6)
+cat("✅ Saved:\n", normalizePath(file_plot4), "\n\n")
+
+## ============================================================
+## Show plots
+## ============================================================
+p_celltype_by_type
+p_treatment_by_celltype
+p_celltype_by_type_stacked
+p_treatment_by_celltype_stacked
+
+
+```
+
+## Trajectory_state_barplots
+```{r}
+library(ggplot2)
+library(scales)
+
+## ============================================================
+## Output directory
+## ============================================================
+out_dir <- "trajectory_state_barplots"
+dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
+
+## ============================================================
+## Ensure factor order
+## ============================================================
+percent_df$State <- factor(
+  percent_df$State,
+  levels = sort(unique(percent_df$State))
+)
+
+## ============================================================
+## Plot 1: Color = cell_type, Facet = Type
+## ============================================================
+p_celltype_by_type <- ggplot(
+  percent_df,
+  aes(
+    x = State,
+    y = percent,
+    fill = Subcluster
+  )
+) +
+  geom_col(
+    position = position_dodge(width = 0.8),
+    width = 0.7,
+    color = "black",
+    linewidth = 0.2
+  ) +
+  facet_wrap(~ Type, nrow = 1) +
+  scale_y_continuous(
+    limits = c(0, 100),
+    labels = percent_format(scale = 1)
+  ) +
+  scale_fill_manual(values = cell_type_colors) +
+  labs(
+    x = "Monocle State",
+    y = "Percentage of cells",
+    fill = "Cell type"
+  ) +
+  theme_classic(base_size = 12) +
+  theme(
+    strip.text = element_text(face = "bold"),
+    legend.position = "right"
+  )
+
+ggsave(
+  filename = file.path(
+    out_dir,
+    "Barplot_State_CellTypeComposition_FacetedBy_Treatment.pdf"
+  ),
+  plot = p_celltype_by_type,
+  width = 12,
+  height = 4
+)
+
+## ============================================================
+## Plot 2: Color = Type, Facet = cell_type (RECOMMENDED)
+## ============================================================
+
+percent_df$Type <- factor(
+  percent_df$Type,
+  levels = names(treatment_colors)
+)
+
+p_treatment_by_celltype <- ggplot(
+  percent_df,
+  aes(
+    x = State,
+    y = percent,
+    fill = Type
+  )
+) +
+  geom_col(
+    position = position_dodge(width = 0.8),
+    width = 0.7,
+    color = "black",
+    linewidth = 0.2
+  ) +
+  facet_wrap(~ Subcluster, scales = "free_y") +
+  scale_y_continuous(
+    limits = c(0, 100),
+    labels = percent_format(scale = 1)
+  ) +
+  scale_fill_manual(values = treatment_colors) +
+  labs(
+    x = "Monocle State",
+    y = "Percentage of cells",
+    fill = "Treatment"
+  ) +
+  theme_classic(base_size = 12) +
+  theme(
+    strip.text = element_text(face = "bold"),
+    legend.position = "right"
+  )
+
+ggsave(
+  filename = file.path(
+    out_dir,
+    "Barplot_State_TreatmentComposition_FacetedBy_CellType.pdf"
+  ),
+  plot = p_treatment_by_celltype,
+  width = 14,
+  height = 6
+)
+
+## ============================================================
+## Show plots in session
+## ============================================================
+p_celltype_by_type
+p_treatment_by_celltype
+
+```
+
+```{r}
+## ============================================================
+## Basic trajectory plots (reproducible output)
+## ============================================================
+OUTDIR <- getwd()
+## Create subfolder for all basic trajectory plots
+plot_dir <- file.path(OUTDIR, "basic_trajectory_plots")
+dir.create(plot_dir, showWarnings = FALSE, recursive = TRUE)
+
+cat("✅ Saving basic trajectory plots to:\n",
+    normalizePath(plot_dir), "\n")
+
+## ------------------------------------------------------------
+## Define treatment order (used consistently across plots)
+## ------------------------------------------------------------
+type_order <- c("NC", "Bi_PD1", "RT_PD1", "RT_Bi_PD1")
+pData(sc_cds)$type <- factor(pData(sc_cds)$type, levels = type_order)
+
+## Quick sanity checks
+table(pData(sc_cds)$type)
+table(pData(sc_cds)$cell_type)
+
+## ------------------------------------------------------------
+## Core trajectory plots
+## ------------------------------------------------------------
+library(ggsci)
+library(patchwork)
+
+p_state <- plot_cell_trajectory(
+  sc_cds,
+  color_by = "State",
+  size = 1,
+  show_backbone = TRUE
+)
+
+p_pseudotime <- plot_cell_trajectory(
+  sc_cds,
+  color_by = "Pseudotime"
+)
+
+p_celltype <- plot_cell_trajectory(
+  sc_cds,
+  color_by = "cell_type"
+) + scale_color_npg()
+
+## Combine main trajectory views
+patch_plot <- p_pseudotime + p_state / p_celltype
+
+ggsave(
+  filename = file.path(plot_dir, "Trajectory_Pseudotime_State_CellType.pdf"),
+  plot = patch_plot,
+  width = 20,
+  height = 12
+)
+
+
+## State-faceted trajectory
+p_state_facet <- plot_cell_trajectory(
+  sc_cds,
+  color_by = "State"
+) + facet_wrap("~State", nrow = 1)
+
+ggsave(
+  filename = file.path(plot_dir, "Trajectory_State_Faceted.pdf"),
+  plot = p_state_facet,
+  width = 20,
+  height = 12
+)
+
+## ------------------------------------------------------------
+## Pseudotime distribution analysis
+## ------------------------------------------------------------
+library(ggplot2)
+library(ggpubr)
+library(ggridges)
+
+df <- pData(sc_cds)
+
+## Density by cell type
+p_density_celltype <- ggplot(
+  df,
+  aes(Pseudotime, color = cell_type, fill = cell_type)
+) +
+  geom_density(bw = 0.5, size = 1, alpha = 0.5) +
+  theme_classic2() +
+  scale_color_manual(values = cell_type_colors) +
+  scale_fill_manual(values = cell_type_colors)
+
+ggsave(
+  filename = file.path(plot_dir, "Pseudotime_Density_by_CellType.pdf"),
+  plot = p_density_celltype,
+  width = 8,
+  height = 6,
+  dpi = 300
+)
+
+## Density by treatment
+p_density_treatment <- ggplot(
+  df,
+  aes(Pseudotime, color = type, fill = type)
+) +
+  geom_density(bw = 0.5, size = 1, alpha = 0.5) +
+  theme_classic2()
+
+ggsave(
+  filename = file.path(plot_dir, "Pseudotime_Density_by_Treatment.pdf"),
+  plot = p_density_treatment,
+  width = 8,
+  height = 6,
+  dpi = 300
+)
+
+## Density by treatment, faceted by cell type
+p_density_facet <- ggplot(
+  df,
+  aes(Pseudotime, color = type, fill = type)
+) +
+  geom_density(bw = 0.5, size = 1, alpha = 0.5) +
+  theme_classic2() +
+  facet_wrap(~cell_type)
+
+ggsave(
+  filename = file.path(plot_dir, "Pseudotime_Density_CellType_by_Treatment.pdf"),
+  plot = p_density_facet,
+  width = 10,
+  height = 6,
+  dpi = 300
+)
+
+## Density by  cell type, faceted by treatment
+
+
+p_density_facet <- ggplot(
+  df,
+  aes(
+    x = Pseudotime,
+    group = type,
+    color = type,
+    fill  = type
+  )
+) +
+  geom_density(
+    bw = 0.5,
+    size = 1,
+    alpha = 0.4,
+    adjust = 1
+  ) +
+  facet_wrap(~ cell_type, scales = "free_y") +
+  theme_classic2() +
+  labs(
+    x = "Pseudotime",
+    y = "Density",
+    color = "Treatment",
+    fill  = "Treatment"
+  )
+
+ggsave(
+  filename = file.path(
+    plot_dir,
+    "Pseudotime_Density_by_Treatment_Faceted_by_CellType.pdf"
+  ),
+  plot = p_density_facet,
+  width = 12,
+  height = 7,
+  dpi = 300
+)
+
+
+## ------------------------------------------------------------
+## Ridge plots (cell type focused)
+## ------------------------------------------------------------
+p_ridge_celltype <- ggplot(
+  df,
+  aes(x = Pseudotime, y = cell_type, fill = cell_type)
+) +
+  geom_density_ridges(alpha = 0.7, scale = 1.2) +
+  theme_classic() +
+  labs(title = "Pseudotime Ridge Plot by Cell Type")
+
+ggsave(
+  filename = file.path(plot_dir, "Pseudotime_RidgePlot_by_CellType.pdf"),
+  plot = p_ridge_celltype,
+  width = 6,
+  height = 4,
+  dpi = 300
+)
+
+p_ridge_celltype_treat <- ggplot(
+  df,
+  aes(x = Pseudotime, y = cell_type, fill = type)
+) +
+  geom_density_ridges(alpha = 0.7, scale = 1.2) +
+  theme_classic() +
+  facet_wrap(~type) +
+  labs(title = "Pseudotime Ridge Plot by Cell Type and Treatment")
+
+ggsave(
+  filename = file.path(plot_dir, "Pseudotime_RidgePlot_CellType_by_Treatment.pdf"),
+  plot = p_ridge_celltype_treat,
+  width = 12,
+  height = 8,
+  dpi = 300
+)
+
+cat("✅ All basic trajectory plots saved successfully.\n")
+
+
+```
+
+
+```{r}
+save.image(file = "changeroot_allMacrocells_my_workspace.RData")
+```
+
+```{r}
+rm(list = ls(all.names = TRUE)) # will clear all objects including hidden objects
+```
+
+```{r, warning=FALSE}
+
+load("changeroot_allMacrocells_my_workspace.RData")
+
+```
+
+```{r}
+getwd()
+```
+
+
+## Get pseudotime and cell_type annotation from sc_cds
+
+```{r}
+
+# Get pseudotime and cell_type annotation from sc_cds
+cell_metadata <- pData(sc_cds)
+pseudotime_data <- data.frame(
+  Cell = rownames(cell_metadata),
+  Pseudotime = cell_metadata$Pseudotime,
+  Cell_Type = cell_metadata$cell_type
+)
+
+# Remove NA pseudotime values and empty cell types
+pseudotime_data <- pseudotime_data[!is.na(pseudotime_data$Pseudotime), ]
+pseudotime_data <- pseudotime_data[pseudotime_data$Cell_Type != "" & !is.na(pseudotime_data$Cell_Type), ]
+
+# Order by pseudotime
+pseudotime_data <- pseudotime_data[order(pseudotime_data$Pseudotime), ]
+
+# Create a complete sequence of pseudotime values
+full_pseudotime <- seq(min(pseudotime_data$Pseudotime), 
+                       max(pseudotime_data$Pseudotime), 
+                       length.out = 1000)
+
+# Create a data frame with all pseudotime values
+full_data <- data.frame(Pseudotime = full_pseudotime)
+
+# For each pseudotime point, find the nearest cell and use its cell type
+full_data$Cell_Type <- sapply(full_pseudotime, function(pt) {
+  nearest_idx <- which.min(abs(pseudotime_data$Pseudotime - pt))
+  pseudotime_data$Cell_Type[nearest_idx]
+})
+
+# Your predefined cluster colors
+cluster_colors <- c(
+  "C1q_Macrophages" = "#8dd3c7",           # Light teal (cluster 0)
+  "S100a11_Macrophages" = "#f6bcfd",       # Pale yellow (cluster 1)
+  "Isg15_Macrophages" = "#bebada",         # Lavender (cluster 2)
+  "Proliferating_Macrophages" = "#fb8072", # Salmon pink (cluster 3)
+  "Sema3a_Macrophages" = "#80b1d3",        # Light blue (cluster 4)
+  "H2_Macrophages" = "#fdb462",            # Orange (cluster 5)
+  "S100a8_Macrophages" = "#b3de69"         # Light green (cluster 6)
+)
+
+# Check which cell types are present in the data
+present_celltypes <- unique(full_data$Cell_Type)
+cat("Cell types present in data:\n")
+print(present_celltypes)
+
+cat("\nColors available:\n")
+print(names(cluster_colors))
+
+# Filter colors to only include cell types present in the data
+available_colors <- cluster_colors[names(cluster_colors) %in% present_celltypes]
+
+cat("\nUsing colors for:\n")
+print(names(available_colors))
+
+# If some cell types don't have predefined colors, add default colors
+missing_celltypes <- setdiff(present_celltypes, names(available_colors))
+if(length(missing_celltypes) > 0) {
+  cat("\n⚠️ Warning: Missing colors for cell types:\n")
+  print(missing_celltypes)
+  
+  # Add default viridis colors for missing cell types
+  default_colors <- viridis::viridis(length(missing_celltypes))
+  names(default_colors) <- missing_celltypes
+  
+  # Combine with your predefined colors
+  all_colors <- c(available_colors, default_colors)
+} else {
+  all_colors <- available_colors
+}
+
+# Create the rectangular bar plot with your custom colors
+p <- ggplot(full_data, aes(x = Pseudotime, y = 1, fill = Cell_Type)) +
+  geom_col(width = 1) +
+  theme_void() +
+  labs(fill = "Cell Type",
+       title = "Pseudotime by Cell Type") +
+  scale_fill_manual(values = all_colors) +
+  theme(
+    plot.title = element_text(hjust = 0.5, size = 16, face = "bold"),
+    plot.margin = margin(40, 40, 40, 40),
+    legend.position = "right",
+    legend.title = element_text(face = "bold", size = 12),
+    legend.text = element_text(size = 10)
+  )
+
+# Display plot
+print(p)
+
+# Save as PDF
+ggsave("pseudotime_by_celltype_tall.pdf", 
+       plot = p, 
+       width = 20, 
+       height = 6, 
+       dpi = 300)
+
+# Save and show path in one line
+output_file <- "pseudotime_by_celltype_tall.pdf"
+ggsave(output_file, plot = p, width = 20, height = 6, dpi = 300)
+cat("✅ Plot saved to:", normalizePath(output_file), "\n")
+```
+
+## Pseudotime and state analysis
+
+```{r}
+# Plot state VS pseudotime ======
+
+# Create output directory
+output_dir <- "pseudotime_state_analysis"
+dir.create(output_dir, showWarnings = FALSE)
+
+# Extract pdata from sc_cds
+pdata <- Biobase::pData(sc_cds)
+
+# Load required libraries
+library(ggplot2)
+library(ggpubr)
+
+# Summarize pseudotime values for each state using base R
+# First filter out NA pseudotime values
+pdata_filtered <- pdata[!is.na(pdata$Pseudotime), ]
+
+# Get unique states
+states <- unique(pdata_filtered$State)
+state_pseudotime_summary <- data.frame()
+
+for(state in states) {
+  state_data <- pdata_filtered[pdata_filtered$State == state, ]
+  
+  summary_row <- data.frame(
+    State = state,
+    n_cells = nrow(state_data),
+    min_pseudotime = min(state_data$Pseudotime, na.rm = TRUE),
+    max_pseudotime = max(state_data$Pseudotime, na.rm = TRUE),
+    mean_pseudotime = mean(state_data$Pseudotime, na.rm = TRUE),
+    median_pseudotime = median(state_data$Pseudotime, na.rm = TRUE),
+    sd_pseudotime = sd(state_data$Pseudotime, na.rm = TRUE)
+  )
+  
+  state_pseudotime_summary <- rbind(state_pseudotime_summary, summary_row)
+}
+
+# Sort by median pseudotime
+state_pseudotime_summary <- state_pseudotime_summary[order(state_pseudotime_summary$median_pseudotime), ]
+
+# Display the summary
+cat("📊 Pseudotime Summary by State:\n")
+print(state_pseudotime_summary)
+
+# Save summary to CSV
+summary_file <- file.path(output_dir, "state_pseudotime_summary.csv")
+write.csv(state_pseudotime_summary, summary_file, row.names = FALSE)
+cat("✅ Summary saved to:", normalizePath(summary_file), "\n")
+
+# Convert State to factor for better plotting
+pdata_filtered$State <- factor(pdata_filtered$State)
+
+# Plot 1: Box plot of pseudotime by state
+p1 <- ggplot(pdata_filtered, 
+             aes(x = State, y = Pseudotime, fill = State)) +
+  geom_boxplot(alpha = 0.7) +
+  theme_classic2() +
+  labs(title = "Pseudotime Distribution by State",
+       x = "State",
+       y = "Pseudotime",
+       fill = "State") +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+# Save plot 1
+plot1_file <- file.path(output_dir, "pseudotime_by_state_boxplot.pdf")
+ggsave(plot1_file, plot = p1, width = 10, height = 6)
+cat("✅ Box plot saved to:", normalizePath(plot1_file), "\n")
+
+# Plot 2: Violin plot
+p2 <- ggplot(pdata_filtered, 
+             aes(x = State, y = Pseudotime, fill = State)) +
+  geom_violin(alpha = 0.7) +
+  geom_jitter(size = 0.5, alpha = 0.3, width = 0.2) +
+  theme_classic2() +
+  labs(title = "Pseudotime Distribution by State (Violin Plot)",
+       x = "State",
+       y = "Pseudotime",
+       fill = "State") +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+plot2_file <- file.path(output_dir, "pseudotime_by_state_violin.pdf")
+ggsave(plot2_file, plot = p2, width = 10, height = 6)
+cat("✅ Violin plot saved to:", normalizePath(plot2_file), "\n")
+
+# Density plots with custom colors ======
+
+# Rename the column from "treatment_stage" to "type" if it exists
+if("treatment_stage" %in% names(pdata)) {
+  colnames(pdata)[colnames(pdata) == "treatment_stage"] <- "type"
+  cat("✓ Renamed 'treatment_stage' to 'type'\n")
+}
+
+df <- pdata
+
+# Plot 3: Density plot by cell type with custom colors
+if(all(c("Pseudotime", "cell_type") %in% names(df))) {
+  # Filter out NA values
+  df_filtered <- df[!is.na(df$Pseudotime) & !is.na(df$cell_type), ]
+  
+  # Check which cell types are present
+  present_celltypes <- unique(df_filtered$cell_type)
+  available_colors <- cluster_colors[names(cluster_colors) %in% present_celltypes]
+  
+  if(length(available_colors) > 0) {
+    p3 <- ggplot(df_filtered, aes(Pseudotime, color = cell_type, fill = cell_type)) +
+      geom_density(bw = 0.5, size = 1, alpha = 0.5) +
+      theme_classic2() +
+      scale_color_manual(values = available_colors) +
+      scale_fill_manual(values = available_colors) +
+      labs(title = "Pseudotime Distribution by Cell Type",
+           x = "Pseudotime",
+           y = "Density",
+           color = "Cell Type",
+           fill = "Cell Type") +
+      theme(legend.position = "right")
+    
+    plot3_file <- file.path(output_dir, "density_by_celltype.pdf")
+    ggsave(plot3_file, plot = p3, width = 12, height = 8)
+    cat("✅ Density plot by cell type saved to:", normalizePath(plot3_file), "\n")
+  }
+}
+
+# Plot 4: Treatment comparison (type)
+if("type" %in% names(df) && "Pseudotime" %in% names(df)) {
+  df_filtered <- df[!is.na(df$Pseudotime) & !is.na(df$type), ]
+  
+  # Get unique treatments for colors
+  unique_types <- unique(df_filtered$type)
+  type_colors <- viridis::viridis(length(unique_types))
+  names(type_colors) <- unique_types
+  
+  p4 <- ggplot(df_filtered, aes(Pseudotime, color = type, fill = type)) +
+    geom_density(bw = 0.5, size = 1, alpha = 0.5) +
+    theme_classic2() +
+    scale_color_manual(values = type_colors) +
+    scale_fill_manual(values = type_colors) +
+    labs(title = "Pseudotime Distribution by Treatment",
+         x = "Pseudotime",
+         y = "Density",
+         color = "Treatment",
+         fill = "Treatment")
+  
+  plot4_file <- file.path(output_dir, "density_by_treatment.pdf")
+  ggsave(plot4_file, plot = p4, width = 10, height = 6)
+  cat("✅ Density plot by treatment saved to:", normalizePath(plot4_file), "\n")
+}
+
+# Plot 5: Faceted comparison across cell types
+if(all(c("Pseudotime", "cell_type", "type") %in% names(df))) {
+  df_filtered <- df[!is.na(df$Pseudotime) & !is.na(df$cell_type) & !is.na(df$type), ]
+  
+  # Count cells per cell type
+  celltype_counts <- table(df_filtered$cell_type)
+  
+  # Limit to cell types with reasonable sample size
+  valid_celltypes <- names(celltype_counts)[celltype_counts >= 10]
+  df_filtered <- df_filtered[df_filtered$cell_type %in% valid_celltypes, ]
+  
+  if(length(unique(df_filtered$cell_type)) > 1 && length(unique(df_filtered$type)) > 1) {
+    p5 <- ggplot(df_filtered, aes(Pseudotime, color = type, fill = type)) +
+      geom_density(bw = 0.5, size = 1, alpha = 0.5) +
+      theme_classic2() +
+      facet_wrap(~ cell_type, scales = "free_y") +
+      labs(title = "Pseudotime Distribution by Treatment Across Cell Types",
+           x = "Pseudotime",
+           y = "Density",
+           color = "Treatment",
+           fill = "Treatment") +
+      theme(
+        strip.background = element_rect(fill = "gray90"),
+        strip.text = element_text(face = "bold")
+      )
+    
+    # Determine plot dimensions based on number of cell types
+    n_celltypes <- length(unique(df_filtered$cell_type))
+    n_cols <- min(3, n_celltypes)
+    n_rows <- ceiling(n_celltypes / n_cols)
+    
+    plot5_file <- file.path(output_dir, "density_faceted_by_celltype.pdf")
+    ggsave(plot5_file, plot = p5, 
+           width = 5 * n_cols, 
+           height = 4 * n_rows,
+           limitsize = FALSE)
+    cat("✅ Faceted density plot saved to:", normalizePath(plot5_file), "\n")
+  }
+}
+
+# Plot 6: Combined visualization
+if(all(c("Pseudotime", "cell_type", "type") %in% names(df))) {
+  df_filtered <- df[!is.na(df$Pseudotime) & !is.na(df$cell_type) & !is.na(df$type), ]
+  
+  # Create a 2D density plot
+  p6 <- ggplot(df_filtered, aes(x = Pseudotime, fill = cell_type)) +
+    geom_density(alpha = 0.5) +
+    facet_grid(type ~ .) +
+    theme_classic2() +
+    labs(title = "Pseudotime Distribution: Cell Types by Treatment",
+         x = "Pseudotime",
+         y = "Density",
+         fill = "Cell Type") +
+    theme(
+      strip.background = element_rect(fill = "gray90"),
+      strip.text = element_text(face = "bold")
+    )
+  
+  # Add custom colors if available
+  if(exists("available_colors") && length(available_colors) > 0) {
+    p6 <- p6 + scale_fill_manual(values = available_colors)
+  }
+  
+  plot6_file <- file.path(output_dir, "combined_pseudotime_analysis.pdf")
+  ggsave(plot6_file, plot = p6, width = 14, height = 8)
+  cat("✅ Combined analysis plot saved to:", normalizePath(plot6_file), "\n")
+}
+
+# Create a summary text file
+sink(file.path(output_dir, "analysis_summary.txt"))
+cat("PSEUDOTIME ANALYSIS SUMMARY\n")
+cat("===========================\n")
+cat(paste("Date:", Sys.time(), "\n"))
+cat(paste("Total cells:", nrow(pdata), "\n"))
+cat(paste("Cells with pseudotime:", sum(!is.na(pdata$Pseudotime)), "\n"))
+cat(paste("Number of states:", length(unique(pdata$State)), "\n"))
+if("cell_type" %in% names(pdata)) {
+  cat(paste("Number of cell types:", length(unique(pdata$cell_type)), "\n"))
+}
+if("type" %in% names(pdata)) {
+  cat(paste("Number of treatments:", length(unique(pdata$type)), "\n"))
+}
+cat("\nFiles generated:\n")
+files <- list.files(output_dir, full.names = TRUE)
+for(file in files) {
+  if(file.exists(file)) {
+    file_size <- file.info(file)$size
+    file_size_kb <- round(file_size / 1024, 2)
+    cat(paste("  ", basename(file), " (", file_size_kb, " KB)\n", sep = ""))
+  }
+}
+sink()
+
+cat("\n")
+cat(strrep("=", 70))
+cat("\n")
+cat("✅ PSEUDOTIME ANALYSIS COMPLETE\n")
+cat(strrep("=", 70))
+cat("\n")
+cat(paste("Output directory:", normalizePath(output_dir), "\n"))
+cat(paste("Total files generated:", length(list.files(output_dir)), "\n"))
+cat(strrep("=", 70))
+cat("\n")
+```
+
+# Heatmap-Based Gene Dynamics
+
+## Monocle Heatmap Construction
+
+```{r}
+## -------------------------------------------------
+## Heatmap output folders (create BEFORE plotting)
+## -------------------------------------------------
+## ================================
+## Heatmap output structure
+## ================================
+
+OUTDIR <- "pseudotime_heatmap_analysis"
+dir.create(OUTDIR, showWarnings = FALSE, recursive = TRUE)
+
+cluster_dir <- file.path(OUTDIR, "clustered_heatmaps")
+dir.create(cluster_dir, showWarnings = FALSE, recursive = TRUE)
+
+pheatmap_dir <- file.path(OUTDIR, "custom_pheatmaps")
+dir.create(pheatmap_dir, showWarnings = FALSE, recursive = TRUE)
+
+annotated_dir <- file.path(OUTDIR, "annotated_heatmaps")
+dir.create(annotated_dir, showWarnings = FALSE, recursive = TRUE)
+
+labeled_dir <- file.path(OUTDIR, "labeled_heatmaps")
+dir.create(labeled_dir, showWarnings = FALSE, recursive = TRUE)
+
+gene_table_dir <- file.path(OUTDIR, "gene_tables")
+dir.create(gene_table_dir, showWarnings = FALSE, recursive = TRUE)
+
+cat("✅ Heatmap output root:\n", normalizePath(OUTDIR), "\n")
+
+```
+
+### Functional + top50 genes
+
+```{r}
+
+## Filter functional genes
+functional_genes <- diff_test_res %>%
+  dplyr::filter(!is.na(gene_short_name)) %>%
+  dplyr::filter(!grepl("^Gm|^Rik$", gene_short_name)) %>%
+  dplyr::pull(gene_short_name) %>%
+  unique()
+
+## Select top 50 functional ordering genes
+top50_functional_genes <- diff_test_res %>%
+  dplyr::filter(gene_short_name %in% ordering_genes) %>%
+  dplyr::filter(gene_short_name %in% functional_genes) %>%
+  dplyr::arrange(qval) %>%
+  dplyr::slice_head(n = 50) %>%
+  dplyr::pull(gene_short_name)
+
+stopifnot(length(top50_functional_genes) == 50)
+
+```
+
+
+```{r}
+num_clusters <- 6
+
+cluster_subdir <- file.path(cluster_dir, paste0("k", num_clusters))
+dir.create(cluster_subdir, showWarnings = FALSE, recursive = TRUE)
+
+monocle_pdf <- file.path(
+  cluster_subdir,
+  paste0("Monocle_heatmap_k", num_clusters, "_top50_functional_genes.pdf")
+)
+
+pdf(monocle_pdf, width = 12, height = 8)
+final_heatmap_res <- plot_pseudotime_heatmap(
+  sc_cds[top50_functional_genes, ],
+  show_rownames = TRUE,
+  num_clusters = num_clusters,
+  cores = 1,
+  return_heatmap = TRUE
+)
+dev.off()
+
+cat("✅ Monocle heatmap saved:\n", normalizePath(monocle_pdf), "\n")
+
+```
+
+```{r}
+cluster_assignments <- cutree(
+  final_heatmap_res$tree_row,
+  k = num_clusters
+)
+
+cluster_df <- data.frame(
+  gene = names(cluster_assignments),
+  cluster = cluster_assignments,
+  stringsAsFactors = FALSE
+)
+
+cluster_csv <- file.path(
+  gene_table_dir,
+  paste0("gene_cluster_assignments_k", num_clusters, "_top50_functional.csv")
+)
+
+write.csv(cluster_df, cluster_csv, row.names = FALSE)
+cat("✅ Cluster table saved:\n", normalizePath(cluster_csv), "\n")
+
+```
+
+
+## Heatmap Reordering and Custom Annotation
+
+```{r}
+## ============================================================
+## Parameters
+## ============================================================
+num_clusters <- 6
+new_cluster_order <- c(6, 2, 5, 1, 3, 4)
+
+## ============================================================
+## Sanity check: Monocle output
+## ============================================================
+if (is.null(final_heatmap_res$tree_row)) {
+  stop("❌ tree_row is NULL: cannot recover Monocle clusters.")
+}
+row_tree <- final_heatmap_res$tree_row
+
+## ============================================================
+## Extract cluster assignments from dendrogram
+## ============================================================
+gene_clusters <- cutree(row_tree, k = num_clusters)
+
+if (!is.numeric(gene_clusters) || length(gene_clusters) <= 1) {
+  stop("❌ Failed to extract valid clusters from Monocle dendrogram.")
+}
+
+message(
+  "✅ Extracted clusters: ",
+  paste(sort(unique(gene_clusters)), collapse = ", ")
+)
+
+## ============================================================
+## Recompute smoothed expression (same genes as Monocle input)
+## ============================================================
+newdata <- data.frame(
+  Pseudotime = seq(
+    min(pData(sc_cds)$Pseudotime, na.rm = TRUE),
+    max(pData(sc_cds)$Pseudotime, na.rm = TRUE),
+    length.out = 100
+  )
+)
+
+genSmoothCurves_mat <- genSmoothCurves(
+  sc_cds[top50_functional_genes, ],
+  new_data = newdata,
+  cores = 1
+)
+
+## ============================================================
+## Align genes exactly as plotted by Monocle
+## ============================================================
+heatmap_gene_order <- names(gene_clusters)
+
+if (!all(heatmap_gene_order %in% rownames(genSmoothCurves_mat))) {
+  stop("❌ Gene mismatch between Monocle heatmap and smoothed matrix.")
+}
+
+## ============================================================
+## Build gene table & reorder cluster blocks only
+## ============================================================
+gene_df <- data.frame(
+  gene       = heatmap_gene_order,
+  cluster    = gene_clusters,
+  orig_index = seq_along(heatmap_gene_order),
+  stringsAsFactors = FALSE
+)
+
+gene_df$cluster <- factor(gene_df$cluster, levels = new_cluster_order)
+
+if (any(is.na(gene_df$cluster))) {
+  stop("❌ Some clusters missing in new_cluster_order.")
+}
+
+gene_df <- gene_df[order(gene_df$cluster, gene_df$orig_index), ]
+new_gene_order <- gene_df$gene
+
+if (length(new_gene_order) <= 1) {
+  stop("❌ Reordered gene list collapsed to ≤1 gene.")
+}
+
+message("✅ Final gene count: ", length(new_gene_order))
+
+## ============================================================
+## Monocle2-style scaling (exact visual match)
+## ============================================================
+expr_mat <- log10(genSmoothCurves_mat[new_gene_order, , drop = FALSE] + 1)
+scaled_mat <- t(scale(t(expr_mat)))
+scaled_mat[is.na(scaled_mat)] <- 0
+scaled_mat[scaled_mat >  3] <-  3
+scaled_mat[scaled_mat < -3] <- -3
+
+## ============================================================
+## Monocle2 heatmap colors & breaks
+## ============================================================
+monocle_colors <- colorRampPalette(
+  c(
+    "#053061", "#2166AC", "#4393C3", "#92C5DE",
+    "white",
+    "#F4A582", "#D6604D", "#B2182B", "#67001F"
+  )
+)(100)
+
+monocle_breaks <- seq(-3, 3, length.out = 101)
+
+## ============================================================
+## Custom cluster colors (distinct, non-overlapping)
+## ============================================================
+cluster_colors <- c(
+  "#E59CC4",  # cluster 1
+  "#ffc512",  # cluster 2
+  "#ff7d00",  # cluster 3
+  "#ff6581",  # cluster 4
+  "#84dce0",  # cluster 5
+  "#a5da6b"   # cluster 6
+)
+
+cluster_color_map <- setNames(
+  cluster_colors,
+  as.character(seq_len(num_clusters))
+)
+
+row_annotation <- data.frame(
+  Cluster = factor(
+    gene_clusters[new_gene_order],
+    levels = as.character(seq_len(num_clusters))
+  )
+)
+rownames(row_annotation) <- new_gene_order
+
+## ============================================================
+## Save final Monocle2-matched heatmap
+## ============================================================
+reordered_pdf <- file.path(
+  cluster_subdir,
+  paste0(
+    "Monocle_heatmap_k",
+    num_clusters,
+    "_reordered_Monocle2Matched.pdf"
+  )
+)
+
+pdf(reordered_pdf, width = 12, height = 8)
+
+pheatmap::pheatmap(
+  scaled_mat,
+  color = monocle_colors,
+  breaks = monocle_breaks,
+  cluster_rows = FALSE,
+  cluster_cols = FALSE,
+  show_rownames = TRUE,
+  show_colnames = FALSE,
+  border_color = NA,
+  annotation_row = row_annotation,
+  annotation_colors = list(
+    Cluster = cluster_color_map
+  )
+)
+
+dev.off()
+
+cat(
+  "✅ Final Monocle2-matched reordered heatmap saved:\n",
+  normalizePath(reordered_pdf),
+  "\n"
+)
+
+```
+
+# Generate specific labeled heatmap
+
+## pheatmap (original order, NO reclustering)
+
+```{r}
+
+pdf(
+  file.path(pheatmap_dir, "monocle_pseudotime_heatmap.pdf"),
+  width = 12,
+  height = 8
+)
+
+b <- plot_pseudotime_heatmap(
+  x_monocle[top50_functional_genes, ],
+  return_heatmap = TRUE,
+  cores = 1
+)
+
+dev.off()
+
+```
+
+
+```{r}
+
+dir.create(pheatmap_dir, recursive = TRUE, showWarnings = FALSE)
+
+library(grid)
+library(pheatmap)
+library(colorRamps)
+
+x_monocle <- sc_cds
+
+b <- plot_pseudotime_heatmap(
+  x_monocle[top50_functional_genes, ],
+  return_heatmap = TRUE,
+  cores = 1
+)
+
+row_order <- b$tree_row$order
+
+newdata <- data.frame(
+  Pseudotime = seq(
+    min(pData(x_monocle)$Pseudotime),
+    max(pData(x_monocle)$Pseudotime),
+    length.out = 100
+  )
+)
+
+genSmoothCurves_mat <- genSmoothCurves(
+  x_monocle[top50_functional_genes, ],
+  new_data = newdata,
+  cores = 10
+)
+
+genSmoothCurves_mat <- genSmoothCurves_mat[row_order, ]
+
+hmcols <- blue2green2red(100)
+
+ph <- pheatmap(
+  log10(genSmoothCurves_mat + 1),
+  scale = "row",
+  cluster_rows = FALSE,
+  cluster_cols = FALSE,
+  show_rownames = TRUE,
+  show_colnames = FALSE,
+  color = hmcols,
+  border_color = NA,
+  silent = TRUE
+)
+
+pheatmap_pdf <- file.path(
+  pheatmap_dir,
+  paste0("pheatmap_original_order_k", num_clusters, ".pdf")
+)
+
+pdf(pheatmap_pdf, width = 12, height = 8)
+draw(ph)
+dev.off()
+
+cat("✅ pheatmap saved:\n", normalizePath(pheatmap_pdf), "\n")
+
+```
+```{r}
+# Copy the current plot device to PDF
+dev.copy(
+  pdf,
+  file = file.path(
+    pheatmap_dir,
+    paste0("pheatmap_original_order_k", num_clusters, ".pdf")
+  ),
+  width = 12,
+  height = 8
+)
+
+dev.off()
+```
+
+# Heatmap Branch-Specific Gene Dynamics 
+
+```{r}
+source("/mnt/home/lixuehan/Functions/monocle2_branch_heatmap_analysis.R")
+```
+
+```{r}
+monocle2_branch_heatmap_analysis(
+  cds          = sc_cds,
+  branches     = 1,
+  num_clusters = 4,
+  color_by     = "cell_type"
+)
+
+```
+
+## Labeled heatmap (NO logic change)
+
+```{r}
+annotation_gene_list <- top50_functional_genes[1:10]
+
+source("/mnt/home/lixuehan/Functions/Trajectory_analysis_heatmap.R")
+
+p_labeled <- add.flag(
+  ph,
+  kept.labels = annotation_gene_list,
+  repel.degree = 0.2
+)
+
+labeled_pdf <- file.path(
+  labeled_dir,
+  paste0("pheatmap_labeled_top10_k", num_clusters, ".pdf")
+)
+
+pdf(labeled_pdf, width = 12, height = 8)
+grid.newpage()
+grid.draw(p_labeled)
+dev.off()
+
+cat("✅ Labeled heatmap saved:\n", normalizePath(labeled_pdf), "\n")
+
+```
+
+## Annotated heatmap (cell type + pseudotime)
+
+```{r}
+cell_order <- order(pData(x_monocle)$Pseudotime)
+
+expr_mat <- exprs(x_monocle)[top50_functional_genes, cell_order]
+expr_mat <- expr_mat[row_order, ]
+
+annotation_col <- data.frame(
+  CellType   = pData(x_monocle)$cell_type[cell_order],
+  Pseudotime = pData(x_monocle)$Pseudotime[cell_order]
+)
+rownames(annotation_col) <- colnames(expr_mat)
+
+annotation_colors <- list(
+  CellType   = cell_type_colors,
+  Pseudotime = colorRampPalette(c("#e1ebb2", "darkgreen"))(100)
+)
+
+ph_annot <- pheatmap(
+  log10(expr_mat + 1),
+  scale = "row",
+  cluster_rows = FALSE,
+  cluster_cols = FALSE,
+  show_rownames = TRUE,
+  show_colnames = FALSE,
+  color = hmcols,
+  annotation_col = annotation_col,
+  annotation_colors = annotation_colors,
+  border_color = NA,
+  silent = TRUE
+)
+
+annot_pdf <- file.path(
+  annotated_dir,
+  paste0("pheatmap_celltype_pseudotime_k", num_clusters, ".pdf")
+)
+
+pdf(annot_pdf, width = 12, height = 8)
+grid.newpage()
+grid.draw(ph_annot$gtable)
+dev.off()
+
+cat("✅ Annotated heatmap saved:\n", normalizePath(annot_pdf), "\n")
+
+```
+
+# GO analysis
+
+## Assumptions
+
+```{r}
+# heatmap_res_top50   -> result from plot_pseudotime_heatmap(..., return_heatmap=TRUE)
+# num_clusters        -> same k used for the heatmap
+# OUTDIR              -> defined earlier
+
+```
+
+## Create GO output folders FIRST (important)
+
+```{r}
+## =================================================
+## GO enrichment output folders (create first)
+## =================================================
+
+GO_DIR <- file.path(OUTDIR, "GO_enrichment")
+dir.create(GO_DIR, showWarnings = FALSE)
+
+GO_HEATMAP_DIR <- file.path(
+  GO_DIR,
+  paste0("top50_functional_k", num_clusters)
+)
+dir.create(GO_HEATMAP_DIR, showWarnings = FALSE)
+
+GO_TABLE_DIR <- file.path(GO_HEATMAP_DIR, "tables")
+GO_PLOT_DIR  <- file.path(GO_HEATMAP_DIR, "plots")
+GO_LOG_DIR   <- file.path(GO_HEATMAP_DIR, "logs")
+
+dir.create(GO_TABLE_DIR, showWarnings = FALSE)
+dir.create(GO_PLOT_DIR,  showWarnings = FALSE)
+dir.create(GO_LOG_DIR,   showWarnings = FALSE)
+
+cat("✅ GO output root:\n", normalizePath(GO_HEATMAP_DIR), "\n")
+
+```
+
+## Extract gene clusters from heatmap dendrogram
+
+```{r}
+## =================================================
+## Extract gene clusters from heatmap dendrogram
+## =================================================
+
+cluster_assignments <- cutree(
+  heatmap_res_top50$tree_row,
+  k = num_clusters
+)
+
+clustering <- data.frame(
+  gene    = heatmap_res_top50$tree_row$labels,
+  cluster = cluster_assignments,
+  stringsAsFactors = FALSE
+)
+
+# Verify clustering
+print(table(clustering$cluster))
+
+```
+
+## Load GO libraries
+
+```{r}
+library(clusterProfiler)
+library(org.Mm.eg.db)
+library(enrichplot)
+
+```
+
+## Initialize error log (classified)
+
+```{r}
+## =================================================
+## Initialize GO error log
+## =================================================
+
+error_log_file <- file.path(
+  GO_LOG_DIR,
+  "GO_error_messages.txt"
+)
+
+error_file <- file(error_log_file, "a")
+
+writeLines(
+  c("Error log for GO enrichment analysis",
+    "----------------------------------",
+    paste("Start time:", format(Sys.time(), "%Y-%m-%d %H:%M:%S")),
+    "----------------------------------"),
+  error_file,
+  useBytes = FALSE
+)
+
+```
+
+## GO enrichment loop (LOGIC UNCHANGED)
+
+```{r}
+## =================================================
+## GO enrichment for each heatmap gene cluster
+## =================================================
+
+for (i in sort(unique(clustering$cluster))) {
+
+  cat("🔍 Processing GO enrichment for cluster", i, "\n")
+
+  ## --- Gene ID conversion
+  gene <- tryCatch({
+    bitr(
+      geneID   = clustering$gene[clustering$cluster == i],
+      fromType = "SYMBOL",
+      toType   = "ENTREZID",
+      OrgDb    = org.Mm.eg.db
+    )
+  }, error = function(e) {
+    writeLines(
+      paste("Error in gene ID conversion for cluster", i, ":", e$message),
+      error_file
+    )
+    return(NULL)
+  })
+
+  if (is.null(gene) || nrow(gene) == 0) {
+    writeLines(
+      paste("No valid genes after ID conversion for cluster", i),
+      error_file
+    )
+    next
+  }
+
+  ## --- GO enrichment
+  ego <- tryCatch({
+    enrichGO(
+      gene          = gene$ENTREZID,
+      OrgDb         = org.Mm.eg.db,
+      ont           = "BP",
+      pvalueCutoff  = 0.05,
+      qvalueCutoff  = 1,
+      readable      = TRUE
+    )
+  }, error = function(e) {
+    writeLines(
+      paste("Error in GO enrichment for cluster", i, ":", e$message),
+      error_file
+    )
+    return(NULL)
+  })
+
+  if (is.null(ego) || nrow(summary(ego)) == 0) {
+    writeLines(
+      paste("No enriched GO terms found for cluster", i),
+      error_file
+    )
+    next
+  }
+
+  ## --- Save GO table
+  go_csv <- file.path(
+    GO_TABLE_DIR,
+    paste0("Cluster_", i, "_GO_terms.csv")
+  )
+
+  write.csv(summary(ego), go_csv, row.names = FALSE)
+  cat("✅ GO table saved:", normalizePath(go_csv), "\n")
+
+  ## --- Barplot
+  bar_pdf <- file.path(
+    GO_PLOT_DIR,
+    paste0("Barplot_GO_BP_Cluster_", i, ".pdf")
+  )
+
+  p_bar <- barplot(
+    ego,
+    showCategory = 15,
+    title = paste0("GO BP enriched in heatmap cluster ", i)
+  )
+
+  ggsave(bar_pdf, plot = p_bar, width = 10, height = 8)
+  cat("✅ Barplot saved:", normalizePath(bar_pdf), "\n")
+
+  ## --- Dotplot
+  dot_pdf <- file.path(
+    GO_PLOT_DIR,
+    paste0("Dotplot_GO_BP_Cluster_", i, ".pdf")
+  )
+
+  p_dot <- dotplot(
+    ego,
+    showCategory = 15,
+    title = paste0("GO BP enriched in heatmap cluster ", i)
+  )
+
+  ggsave(dot_pdf, plot = p_dot, width = 10, height = 8)
+  cat("✅ Dotplot saved:", normalizePath(dot_pdf), "\n")
+}
+
+```
+
+# Test genes 
+
+## Check if the genes want to test is present
+```{r}
+
+### Check if the genes want to test is present 
+
+# Original gene list
+genes_to_plot <- c("Lamp1", "Lamp2", "Mertk", "Cd36", "Sirpa")
+
+# Genes available in the dataset
+genes_in_data <- rownames(sc_cds)
+
+# Detect missing genes
+missing_genes <- setdiff(genes_to_plot, genes_in_data)
+
+# If missing genes exist, report and remove them
+if (length(missing_genes) > 0) {
+  cat("⚠️ Missing genes detected and removed:\n",
+      paste(missing_genes, collapse = ", "), "\n\n")
+}
+
+# Keep only genes present in the data
+genes_to_plot_clean <- intersect(genes_to_plot, genes_in_data)
+
+# Print final gene list used for visualization
+cat("✅ Genes used for downstream visualization:\n",
+    paste(genes_to_plot_clean, collapse = ", "), "\n")
+```
+
+## Pseudo time 
+
+### Trajectory lines 
+```{r}
+# 用感兴趣的基因给轨迹图着色，gs可以换成你想换的基因。
+test_genes <- c("Cd44", "S100a8")
+plot_cell_trajectory(sc_cds,markers=test_genes,
+                     use_color_gradient=T)
+```
+### Dot plot 
+
+```{r}
+
+# 横坐标是按照pseudotime排好顺序的。
+plot_genes_in_pseudotime(sc_cds[test_genes,],
+                  color_by = "cell_type",
+                  nrow= 3, 
+                  ncol = NULL )
+```
+
+```{r}
+library(ggplot2)
+library(scales)
+
+
+## ============================================================
+## Plot and save function (corrected to use print)
+## ============================================================
+plot_and_save <- function(test_genes, plot_name) {
+  
+  # Keep only genes present in sc_cds
+  present_genes <- intersect(test_genes, rownames(sc_cds))
+  
+  # Layout: 4 plots per row
+  ncol <- 4
+  nrow <- ceiling(length(present_genes) / ncol)
+  
+  # Output file
+  out_pdf <- file.path(
+    "pseudotime_gene_dotplots",
+    paste0("00_Pseudotime_DotPlot_", plot_name, ".pdf")
+  )
+  
+  # Save to PDF
+  pdf(out_pdf, width = 12, height = 3 * nrow)
+  
+  # Generate plot
+  p <- plot_genes_in_pseudotime(
+    sc_cds[present_genes, ],
+    color_by = "cell_type",
+    nrow = nrow,
+    ncol = ncol
+  )
+  
+  # Print plot to PDF
+  print(p)   # This is the key fix
+  
+  dev.off()
+  
+  # Print save location
+  cat("✅ Saved to:\n", normalizePath(out_pdf), "\n\n")
+}
+
+
+```
+```{r}
+## ============================================================
+## Gene sets (mouse symbols)
+## ============================================================
+test_genes1 <- c("Lamp1", "Lamp2", "Mertk", "Cd36", "Sirpa")
+test_genes2 <- c(
+  "Jak1", "Jak2",
+  "Stat1", "Stat2",
+  "Irf1", "Irf3", "Irf7", "Irf8", "Irf9"
+)
+test_genes3 <- c(
+  "Cxcl9", "Cxcl10", "Cxcl11",
+  "Cd274", "H2-Aa", "H2-Ab1"
+)
+
+```
+
+```{r}
+## ============================================================
+## Run plots for each gene group
+## ============================================================
+plot_and_save(
+  c("Lamp1", "Lamp2", "Mertk", "Cd36", "Sirpa"),
+  "Lamp_Mertk_Cd36_Sirpa"
+)
+
+plot_and_save(
+  c("Jak1", "Jak2", "Stat1", "Stat2", "Irf1", "Irf3", "Irf7", "Irf8", "Irf9"),
+  "Jak_Stat_Irf"
+)
+
+plot_and_save(
+  c("Cxcl9", "Cxcl10", "Cxcl11", "Cd274", "H2-Aa", "H2-Ab1"),
+  "Cxcl_Cd274_H2"
+)
+
+
+```
+
+## Line plot of specific cell cluster 
+```{r}
+unique(sc_cds$cell_type)
+
+# Filter data for ISG15 cell type
+sc_cds_isg15 <- sc_cds[, sc_cds$cell_type == "Isg15_Macrophages"]
+
+# Check the number of cells and genes in the filtered dataset
+cat("Number of cells in ISG15:", ncol(sc_cds_isg15), "\n")
+cat("Number of genes in ISG15:", nrow(sc_cds_isg15), "\n")
+```
+
+### Build long format expression table 
+```{r}
+library(dplyr)
+library(tidyr)
+
+expr_long <- as.data.frame(
+  t(as.matrix(sc_cds_isg15[genes_to_plot_clean, ]))
+) %>%
+  mutate(
+    pseudotime = pData(sc_cds_isg15)$Pseudotime,
+    type = pData(sc_cds_isg15)$type
+  ) %>%
+  pivot_longer(
+    cols = all_of(genes_to_plot_clean),
+    names_to = "gene",
+    values_to = "expression"
+  )
+
+# Inspect result
+head(expr_long)
+
+```
+
+### dots + ONE smooth curve per gene (ggplot)
+```{r}
+library(ggplot2)
+
+p_expr <- ggplot(
+  expr_long,
+  aes(
+    x = pseudotime,
+    y = expression
+  )
+) +
+  geom_point(
+    aes(color = type),
+    size = 1.4,
+    alpha = 0.85
+  ) +
+  geom_smooth(
+    aes(group = 1),
+    method = "loess",
+    se = FALSE,
+    color = "black",
+    linewidth = 1
+  ) +
+  facet_wrap(
+    ~ gene,
+    scales = "free_y",
+    ncol = 3
+  ) +
+  coord_cartesian(ylim = c(0, 40)) +
+  theme_classic(base_size = 12) +
+  labs(
+    x = "Pseudo-time",
+    y = "Relative Expression",
+    color = "type"
+  )
+
+p_expr
+
+```
+
+###  Only lines plot
+
+```{r}
+plot_pseudotime_gene_set <- function(
+  sc_cds,
+  genes,
+  cell_type_name = "Isg15_Macrophages",
+  y_lim = c(0, 20),
+  ncol = 3
+) {
+  library(dplyr)
+  library(tidyr)
+  library(ggplot2)
+  
+  # 1. Subset cells to target cell type
+  sc_sub <- sc_cds[, sc_cds$cell_type == cell_type_name]
+  
+  # 2. Remove genes not present in data
+  genes_present <- intersect(genes, rownames(sc_sub))
+  missing_genes <- setdiff(genes, genes_present)
+  
+  if (length(missing_genes) > 0) {
+    message(
+      "⚠️ Removed missing genes: ",
+      paste(missing_genes, collapse = ", ")
+    )
+  }
+  
+  if (length(genes_present) == 0) {
+    stop("❌ None of the genes are present in the dataset.")
+  }
+  
+  # 3. Build long-format expression table
+  expr_long <- as.data.frame(
+    t(as.matrix(sc_sub[genes_present, ]))
+  ) %>%
+    mutate(
+      pseudotime = pData(sc_sub)$Pseudotime,
+      type = pData(sc_sub)$type
+    ) %>%
+    pivot_longer(
+      cols = all_of(genes_present),
+      names_to = "gene",
+      values_to = "expression"
+    )
+  
+  # 4. Plot smooth expression curves
+  p <- ggplot(
+    expr_long,
+    aes(
+      x = pseudotime,
+      y = expression,
+      color = type,
+      group = type
+    )
+  ) +
+    geom_smooth(
+      se = FALSE,
+      linewidth = 1.2,
+      method = "loess"
+    ) +
+    facet_wrap(
+      ~ gene,
+      scales = "free_y",
+      ncol = ncol
+    ) +
+    coord_cartesian(ylim = y_lim) +
+    theme_classic() +
+    labs(
+      x = "Pseudotime",
+      y = "Expression",
+      color = "Type"
+    )
+  
+  return(p)
+}
+
+
+
+
+```
+
+```{r}
+genes_set1 <- c("Lamp1", "Lamp2", "Mertk", "Cd36", "Sirpa")
+
+p1 <- plot_pseudotime_gene_set(
+  sc_cds,
+  genes = genes_set1,
+  y_lim = c(0, 20)
+)
+
+p1
+
+
+genes_set2 <- c(
+  "Jak1", "Jak2",
+  "Stat1", "Stat2",
+  "Irf1", "Irf3", "Irf7", "Irf8", "Irf9"
+)
+
+p2 <- plot_pseudotime_gene_set(
+  sc_cds,
+  genes = genes_set2,
+  y_lim = c(0, 15)
+)
+
+p2
+
+
+genes_set3 <- c(
+  "Cxcl9", "Cxcl10", "Cxcl11",
+  "Cd274", "H2-Aa", "H2-Ab1"
+)
+
+p3 <- plot_pseudotime_gene_set(
+  sc_cds,
+  genes = genes_set3,
+  y_lim = c(0, 20)
+)
+
+p3
+
+```
+
+
+
+## Branch gene analysisment 
+随拟时序、state而改变的基因（第5步）
+细胞亚群的marker基因（seurat得到的差异基因）
+分支点分析得到的分支特异的基因（第6步BEAM函数得到的基因）
+
+```{r}
+## ============================================================
+## Parameters (EDIT HERE ONLY)
+## ============================================================
+test_genes <- c("Cd44", "S100a8")
+branch_point_id <- "Y_38"      # e.g. "Y_38" or "Y_91"
+color_by_var <- "cell_type"
+out_pdf <- "genes_branched_pseudotime.pdf"
+
+## ============================================================
+## Sanity check: sc_cds exists
+## ============================================================
+if (!exists("sc_cds")) {
+  stop("❌ sc_cds object not found in environment.")
+}
+
+## ============================================================
+## Sanity check: genes exist
+## ============================================================
+missing_genes <- setdiff(test_genes, rownames(sc_cds))
+if (length(missing_genes) > 0) {
+  stop(
+    "❌ These genes are not present in sc_cds: ",
+    paste(missing_genes, collapse = ", ")
+  )
+}
+
+## ============================================================
+## Get available branch points (Monocle2 internals)
+## ============================================================
+if (is.null(sc_cds@auxOrderingData) ||
+    is.null(sc_cds@dim_reduce_type) ||
+    is.null(sc_cds@auxOrderingData[[sc_cds@dim_reduce_type]]$branch_points)) {
+  stop("❌ Branch point information not found in sc_cds.")
+}
+
+branch_points <- sc_cds@auxOrderingData[[sc_cds@dim_reduce_type]]$branch_points
+
+message(
+  "ℹ️ Available branch points:\n",
+  paste(seq_along(branch_points), branch_points, sep = ": ", collapse = "\n")
+)
+
+## ============================================================
+## Convert branch point ID -> numeric index (REQUIRED)
+## ============================================================
+branch_point_idx <- match(branch_point_id, branch_points)
+
+if (is.na(branch_point_idx)) {
+  stop(
+    "❌ Branch point ID '", branch_point_id,
+    "' not found. Available branch points: ",
+    paste(branch_points, collapse = ", ")
+  )
+}
+
+message(
+  "✅ Using branch point ",
+  branch_point_idx, " (", branch_point_id, ")"
+)
+
+## ============================================================
+## Sanity check: metadata column exists
+## ============================================================
+if (!(color_by_var %in% colnames(pData(sc_cds)))) {
+  stop(
+    "❌ Metadata column '", color_by_var,
+    "' not found in pData(sc_cds).\nAvailable columns: ",
+    paste(colnames(pData(sc_cds)), collapse = ", ")
+  )
+}
+
+## ============================================================
+## Plot branched pseudotime gene expression
+## ============================================================
+pdf(out_pdf, width = 9, height = 4)
+
+plot_genes_branched_pseudotime(
+  sc_cds[test_genes, ],
+  branch_point = branch_point_idx,   # MUST be numeric
+  color_by = color_by_var,
+  cell_size = 2,
+  ncol = length(test_genes)
+)
+
+dev.off()
+
+cat(
+  "✅ Branched pseudotime gene plot saved:\n",
+  normalizePath(out_pdf),
+  "\n"
+)
+
+```
+

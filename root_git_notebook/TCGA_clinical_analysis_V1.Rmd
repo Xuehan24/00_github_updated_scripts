@@ -1,0 +1,589 @@
+---
+title: "TCGA_clinical_analysis"
+author: "Xuehan Li"
+date: "2025-12-29"
+output: html_document
+---
+
+# Overview (Modified later)
+
+This analysis uses clinical data from The Cancer Genome Atlas (TCGA) to describe patient cohorts and evaluate associations between clinical variables and survival outcomes. Standard preprocessing and descriptive analyses are performed, followed by survival modeling using Kaplan–Meier and Cox proportional hazards approaches. All analyses are conducted in a reproducible R Markdown framework.
+
+# Background
+## File format
+
+1️⃣ Gene expression files (RNA-seq)
+
+.../NSCLC_TCGA_data/
+  └── 0052ae83-7ae5-470a-a125-5cd94a9fa9e9/
+      └── a6a6b9c6-9db7-42b3-a09f-770b7e126fbb.rna_seq.augmented_star_gene_counts.tsv
+
+2️⃣ Clinical data (clinical.cart.*.json)
+
+3️⃣ Metadata (metadata.cart.*.json)
+
+## 🧩 Final linkage logic (very important)
+RNA-seq file (UUID)
+   ⬇ via metadata.file_id
+TCGA sample barcode (TCGA-XX-YYYY-01A)
+   ⬇ via submitter_id
+Clinical information
+
+
+
+
+
+
+
+
+
+# Setup
+
+## Packages loading
+```{r}
+## ---- setup ----
+library(tidyverse)
+library(jsonlite)
+
+library(xml2)
+library(dplyr)
+library(purrr)
+library(tidyr)
+```
+
+## Parameters (paths)
+### Metadata
+
+```{r}
+## ---- parameters ----
+metadata_path <- "/mnt/home/lixuehan/TCGA_DATA/V2_TCGA_analysis/data /metadata.cart.2025-11-12.json"
+
+```
+Read metadata JSON
+
+TCGA metadata JSON is a list of files, each with nested cases and samples.
+
+
+
+```{r}
+meta_list <- fromJSON(
+  "/mnt/home/lixuehan/TCGA_DATA/V2_TCGA_analysis/data /metadata.cart.2025-11-12.json",
+  simplifyDataFrame = FALSE
+)
+
+meta_tbl <- map_dfr(meta_list, function(x) {
+  tibble(
+    file_id = x$file_id,
+    file_name = x$file_name,
+    sample_barcode = x$associated_entities[[1]]$entity_submitter_id,
+    case_id = x$associated_entities[[1]]$case_id
+  )
+})
+
+```
+
+```{r}
+# Checking
+class(meta_tbl)
+str(meta_tbl)
+names(meta_tbl)
+```
+
+
+# Read STAR gene counts & attach barcodes
+
+```{r}
+expr_root <- "/mnt/home/lixuehan/TCGA_DATA/V2_TCGA_analysis/data /NSCLC_TCGA_data/"
+
+```
+
+```{r}
+expr_files <- list.files(
+  expr_root,
+  pattern = "rna_seq.augmented_star_gene_counts.tsv",
+  recursive = TRUE,
+  full.names = TRUE
+)
+
+```
+
+```{r}
+read_star_counts <- function(path) {
+  read_tsv(path, comment = "#", show_col_types = FALSE) %>%
+    filter(str_detect(gene_id, "^ENSG")) %>%
+    select(gene_id, gene_name, unstranded)
+}
+
+```
+
+```{r}
+expr_tbl <- map_dfr(expr_files, function(f) {
+  fname <- basename(f)
+
+  sample_barcode <- meta_tbl %>%
+    filter(file_name == fname) %>%
+    pull(sample_barcode)
+
+  if (length(sample_barcode) != 1) return(NULL)
+
+  read_star_counts(f) %>%
+    mutate(sample_barcode = sample_barcode)
+})
+
+```
+
+```{r}
+# how many samples?
+expr_tbl %>% distinct(sample_barcode) %>% nrow()
+
+
+expr_tbl %>%
+  dplyr::count(sample_barcode) %>%
+  arrange(desc(n)) %>%
+  head()
+```
+
+# Normalize TCGA barcodes (Aliquot → Sample)
+
+TCGA-35-5375-01A-01R-1628-07
+│    │  │    │
+│    │  │    └─ sample portion ends here
+│    │  └──── sample type (01A = primary tumor)
+│    └─────── patient
+└──────────── project
+
+```{r}
+expr_tbl <- expr_tbl %>%
+  mutate(
+    sample_id = str_sub(sample_barcode, 1, 16)
+  )
+
+```
+
+
+```{r}
+expr_tbl %>%
+  select(sample_barcode, sample_id) %>%
+  distinct() %>%
+  head()
+
+```
+```{r}
+expr_tbl <- expr_tbl %>%
+  mutate(sample_id = substr(sample_barcode, 1, 16))
+```
+
+```{r}
+expr_tbl %>%
+  select(sample_barcode, sample_id) %>%
+  distinct() %>%
+  head()
+```
+
+
+# Clinical data   (OS + DFS)
+
+clinical_surv_tbl
+│
+├── Raw clinical fields
+├── OS variables (overall survival)
+└── DFS variables (disease-free survival)
+
+
+```{r}
+library(tidyverse)
+library(xml2)
+
+clinical_root <- "/mnt/home/lixuehan/TCGA_DATA/TCGA_CLINICAL_NSCLC/"
+
+clinical_files <- list.files(
+  clinical_root,
+  pattern = "\\.xml$",
+  recursive = TRUE,
+  full.names = TRUE
+)
+
+read_clinical_xml <- function(xml_file) {
+  doc <- read_xml(xml_file)
+
+  # get text from first matching xpath (safe)
+  get_text1 <- function(xpath) {
+    node <- xml_find_first(doc, xpath)
+    if (inherits(node, "xml_missing") || length(node) == 0) return(NA_character_)
+    val <- xml_text(node)
+    if (is.na(val) || val == "") NA_character_ else val
+  }
+
+  # try multiple xpaths and take the first non-NA
+  get_text_any <- function(xpaths) {
+    for (xp in xpaths) {
+      v <- get_text1(xp)
+      if (!is.na(v)) return(v)
+    }
+    NA_character_
+  }
+
+  tibble(
+    patient_barcode = get_text1(".//shared:bcr_patient_barcode"),
+    vital_status = get_text1(".//clin_shared:vital_status"),
+    days_to_death = suppressWarnings(as.numeric(get_text1(".//clin_shared:days_to_death"))),
+    days_to_last_followup = suppressWarnings(as.numeric(get_text1(".//clin_shared:days_to_last_followup"))),
+
+    # DFS-support fields (names vary; we search robustly)
+    person_neoplasm_status = get_text_any(c(
+      ".//clin_shared:person_neoplasm_cancer_status",
+      ".//clin_shared:person_neoplasm_status"
+    )),
+    residual_disease = get_text_any(c(
+      ".//shared:tumor_residual_disease",
+      ".//luad:tumor_residual_disease",
+      ".//lusc:tumor_residual_disease",
+      ".//clin_shared:tumor_residual_disease"
+    ))
+  )
+}
+
+clinical_surv_tbl <- map_dfr(clinical_files, read_clinical_xml) %>%
+  mutate(sample_id = paste0(patient_barcode, "-01A"))
+
+```
+
+
+```{r}
+clinical_surv_tbl %>%
+  summarise(
+    n_patients = n_distinct(patient_barcode),
+    has_neoplasm_status = sum(!is.na(person_neoplasm_status)),
+    has_residual_disease = sum(!is.na(residual_disease))
+  )
+
+```
+```{r}
+clinical_surv_tbl <- clinical_surv_tbl %>%
+  mutate(
+    # normalize text once
+    vital_status_clean = tolower(vital_status),
+    neoplasm_status_clean = tolower(person_neoplasm_status),
+    residual_disease_clean = tolower(residual_disease),
+
+    DFS_event = case_when(
+      grepl("(recur|progress|tumor.*present|with.*tumor)",
+            neoplasm_status_clean) ~ 1,
+      residual_disease_clean %in% c("yes", "residual", "residual tumor") ~ 1,
+      vital_status_clean == "dead" ~ 1,
+      TRUE ~ 0
+    ),
+
+    DFS_time = case_when(
+      vital_status_clean == "dead" & !is.na(days_to_death) ~ days_to_death,
+      !is.na(days_to_last_followup) ~ days_to_last_followup,
+      TRUE ~ NA_real_
+    )
+  )
+
+```
+
+
+```{r}
+clinical_surv_tbl %>%
+  summarise(
+    dfs_events = sum(DFS_event == 1, na.rm = TRUE),
+    dfs_censored = sum(DFS_event == 0, na.rm = TRUE),
+    missing_dfs_time = sum(is.na(DFS_time))
+  )
+
+```
+
+# Merge clinical (OS + DFS) into expression data
+
+```{r}
+expr_surv_tbl <- expr_tbl %>%
+  left_join(
+    clinical_surv_tbl %>%
+      select(
+        sample_id,
+        vital_status,
+        days_to_death,
+        days_to_last_followup,
+        DFS_event,
+        DFS_time
+      ),
+    by = "sample_id"
+  )
+
+```
+
+```{r}
+expr_surv_tbl %>%
+  distinct(sample_id, DFS_time, DFS_event) %>%
+  summarise(
+    total_samples = n_distinct(sample_id),
+    with_dfs_time = sum(!is.na(DFS_time)),
+    with_dfs_event = sum(DFS_event == 1, na.rm = TRUE)
+  )
+
+```
+# Create the final clean survival CSV (OS + DFS, sample-level)
+
+```{r}
+final_surv_tbl <- expr_surv_tbl %>%
+  distinct(
+    sample_id,
+    vital_status,
+    days_to_death,
+    days_to_last_followup,
+    DFS_time,
+    DFS_event
+  )
+
+```
+
+```{r}
+final_surv_tbl %>%
+  summarise(
+    total_samples = n_distinct(sample_id),
+    with_os_time = sum(!is.na(days_to_last_followup) | !is.na(days_to_death)),
+    with_dfs_time = sum(!is.na(DFS_time)),
+    dfs_events = sum(DFS_event == 1, na.rm = TRUE)
+  )
+
+```
+# Save the data
+```{r}
+save.image(file = "TCGA_NSCLC_survival_OS_DFS_clean.RData")
+
+```
+
+
+# 00 Reuse start here 
+```{r}
+# Load required packages
+library(dplyr)
+
+load("TCGA_NSCLC_survival_OS_DFS_clean.RData")
+
+# Inspect structure
+str(final_surv_tbl)
+
+```
+# Create proper OS variables from this survival table
+
+```{r}
+final_surv_tbl <- final_surv_tbl %>%
+  mutate(
+    OS_time = if_else(
+      vital_status == "Dead",
+      days_to_death,
+      days_to_last_followup
+    ),
+    OS_event = if_else(vital_status == "Dead", 1, 0)
+  )
+
+```
+
+
+```{r}
+final_surv_tbl %>%
+  summarise(
+    total_samples = nrow(final_surv_tbl),
+    os_events = sum(OS_event == 1, na.rm = TRUE),
+    dfs_events = sum(DFS_event == 1, na.rm = TRUE),
+    missing_os_time = sum(is.na(OS_time)),
+    missing_dfs_time = sum(is.na(DFS_time))
+  )
+```
+# Create output folder (once)
+
+```{r}
+output_dir <- "TCGA_NSCLC_KM_Plots"
+
+if (!dir.exists(output_dir)) {
+  dir.create(output_dir)
+}
+
+```
+
+
+# Final function: gene → OS + DFS plots
+
+```{r}
+plot_gene_OS_DFS <- function(gene) {
+
+  # 1. Check gene exists
+  if (!gene %in% expr_tbl$gene_name) {
+    stop("Gene not found in expr_tbl: ", gene)
+  }
+
+  # 2. Extract gene expression
+  gene_expr_tbl <- expr_tbl %>%
+    filter(gene_name == !!gene) %>%
+    select(sample_id, expression = unstranded)
+
+  # 3. Merge with survival data
+  merged_data <- gene_expr_tbl %>%
+    inner_join(
+      final_surv_tbl %>%
+        select(sample_id, OS_time, OS_event, DFS_time, DFS_event),
+      by = "sample_id"
+    )
+
+  # 4. High / Low split
+  med <- median(merged_data$expression, na.rm = TRUE)
+
+  merged_data <- merged_data %>%
+    mutate(
+      gene_group = if_else(expression > med, "High", "Low"),
+      gene_group = factor(gene_group, levels = c("Low", "High"))
+    )
+
+  # 5. Fit KM curves (IMPORTANT FIX HERE)
+  os_fit <- survfit(
+    Surv(OS_time, OS_event) ~ gene_group,
+    data = merged_data
+  )
+
+  dfs_fit <- survfit(
+    Surv(DFS_time, DFS_event) ~ gene_group,
+    data = merged_data
+  )
+
+  # 6. Plot OS
+  os_plot <- ggsurvplot(
+    os_fit,
+    data = merged_data,
+    pval = TRUE,
+    conf.int = TRUE,
+    risk.table = TRUE,
+    surv.median.line = "hv",
+    legend.title = gene,
+    legend.labs = c("Low", "High"),
+    ggtheme = theme_classic(),
+    title = paste("Overall Survival –", gene)
+  )
+
+  # 7. Plot DFS
+  dfs_plot <- ggsurvplot(
+    dfs_fit,
+    data = merged_data,
+    pval = TRUE,
+    conf.int = TRUE,
+    risk.table = TRUE,
+    surv.median.line = "hv",
+    legend.title = gene,
+    legend.labs = c("Low", "High"),
+    ggtheme = theme_classic(),
+    title = paste("Disease-Free Survival –", gene)
+  )
+
+  print(os_plot)
+  print(dfs_plot)
+
+  invisible(list(
+    gene = gene,
+    os_plot = os_plot,
+    dfs_plot = dfs_plot
+  ))
+}
+
+
+```
+
+# Final batch plotting function (auto-create subfolder)
+
+```{r}
+batch_plot_genes_OS_DFS <- function(genes,
+                                    output_dir = "TCGA_NSCLC_KM_Plots",
+                                    width = 8,
+                                    height = 6) {
+
+  # Automatically create output directory (silent & safe)
+  if (!dir.exists(output_dir)) {
+    dir.create(output_dir, recursive = TRUE)
+  }
+
+  results <- list()
+
+  for (g in genes) {
+
+    message("\n==============================")
+    message("Processing gene: ", g)
+
+    res <- tryCatch(
+      plot_gene_OS_DFS(g),
+      error = function(e) {
+        message("❌ Skipped ", g, ": ", e$message)
+        return(NULL)
+      }
+    )
+
+    if (is.null(res)) next
+
+    # Informative file names
+    os_file  <- file.path(output_dir, paste0(g, "_OS_TCGA_NSCLC.pdf"))
+    dfs_file <- file.path(output_dir, paste0(g, "_DFS_TCGA_NSCLC.pdf"))
+
+    # Save plots
+    ggsave(os_file,  res$os_plot$plot,  width = width, height = height)
+    ggsave(dfs_file, res$dfs_plot$plot, width = width, height = height)
+
+    message("✓ Saved: ", basename(os_file), ", ", basename(dfs_file))
+
+    results[[g]] <- res
+  }
+
+  invisible(results)
+}
+
+```
+
+# Run batch analysis
+```{r}
+library(survival)
+library(survminer)
+
+```
+
+
+!!!*Check the gene list have to be human gene format*
+
+## gene list
+
+```{r}
+genes_to_test <- c(
+  "KLF9",
+  "CXCL10",
+  "CXCL9"
+)
+
+```
+
+
+# Run batch plotting
+
+```{r}
+batch_results <- batch_plot_genes_OS_DFS(genes_to_test)
+```
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

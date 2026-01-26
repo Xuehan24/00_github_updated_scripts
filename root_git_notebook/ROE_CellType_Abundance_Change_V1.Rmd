@@ -1,0 +1,246 @@
+---
+title: "2025_12_19_Observed-to-Expected (Ro/E) Analysis of Cell-Type Composition"
+ Subclusters"
+author: "Xuehan Li"
+date: "2025-12-19"
+output: html_document
+---
+# Overview
+
+This R Markdown performs an Observed-to-Expected (Ro/E) cell composition analysis using single-cell metadata and visualizes the results as a publication-ready heatmap.
+It is designed to be modular, reproducible, and user-friendly, allowing you to easily change which experimental conditions are compared and automatically generate appropriately named output files.
+
+## What this analysis does (conceptually)
+
+Takes cell-level metadata from a Seurat object
+Counts how many cells of each cluster appear in each condition
+Compares observed counts to expected counts assuming no condition bias
+Computes Ro/E ratios using a chi-square–based approach
+Visualizes enrichment/depletion patterns in a heatmap
+Saves the result automatically as a PDF
+
+## What you need before running
+### Required inputs
+
+A Seurat object with metadata containing:
+a sample identifier (e.g. orig.ident)
+a cluster or cell-type annotation (e.g. cell_type)
+a condition or treatment label (e.g. type)
+You can verify this by running:
+```{r}
+meta <- sce.celltype@meta.data
+colnames(meta)
+```
+
+# 1. Setup
+
+## Load libraries
+
+```{r}
+library(Seurat)
+library(Startrac)
+library(ComplexHeatmap)
+library(circlize)
+library(grid)
+library(BiocParallel)
+library(tidyverse)
+
+```
+
+## Set parallel workers
+
+```{r}
+register(MulticoreParam(workers = 8, progressbar = TRUE))
+```
+
+
+# 2. Load data
+
+```{r}
+sce.celltype <- readRDS("/mnt/home/lixuehan/Sce_Project/GJ24541/V3_Analysis/03_Cell_type/sce_celltype_annotated.rds")
+table(sce.celltype$cell_type)
+
+```
+
+# 3. User-defined parameters (EDIT HERE)
+
+```{r}
+## Available conditions:
+## "NC", "Bi_PD1", "RT_PD1", "RT_Bi_PD1"
+
+## Choose which conditions to compare
+selected_conditions <- c("NC", "Bi_PD1", "RT_PD1", "RT_Bi_PD1")
+
+## Example: only last two
+## selected_conditions <- c("RT_PD1", "RT_Bi_PD1")
+```
+
+# 4. Generate output file name automatically
+
+```{r}
+comparison_label <- paste(selected_conditions, collapse = "_vs_")
+
+output_pdf <- paste0(
+  "RoE_CellTypes_",
+  comparison_label,
+  "_heatmap.pdf"
+)
+
+
+output_pdf
+```
+# 5. Prepare metadata for Ro/E analysis
+
+```{r}
+meta <- sce.macro@meta.data
+colnames(meta)
+
+```
+
+```{r}
+meta <- sce.celltype@meta.data
+colnames(meta)
+
+data_roe <- meta %>%
+  dplyr::select(all_of(c("orig.ident", "cell_type", "type"))) %>%
+  dplyr::rename(
+    patient   = "orig.ident",
+    cluster   = "cell_type",
+    treatment = "type"
+  ) %>%
+  dplyr::filter(treatment %in% selected_conditions) %>%
+  dplyr::mutate(dplyr::across(everything(), as.character))
+
+
+```
+
+# 6. Run observed / expected (Ro/E) analysis
+
+```{r}
+
+Roe <- calTissueDist(
+  data_roe,
+  byPatient = FALSE,
+  colname.cluster = "cluster",
+  colname.patient = "patient",
+  colname.tissue  = "treatment",
+  method = "chisq",
+  min.rowSum = 0
+)
+
+```
+
+## Convert Ro/E table to numeric matrix
+
+```{r}
+
+roe_mat <- matrix(
+  as.numeric(Roe),
+  nrow = nrow(Roe),
+  dimnames = dimnames(Roe)
+)
+```
+
+# 7. Reorder treatment columns
+
+```{r}
+treatment_order <- intersect(
+  c("NC", "Bi_PD1", "RT_PD1", "RT_Bi_PD1"),
+  selected_conditions
+)
+
+R_oe <- roe_mat[, treatment_order, drop = FALSE]
+```
+
+# 8. Define Ro/E symbol annotation rules
+
+```{r}
+roe_to_symbol <- function(x) {
+  if (x > 1) {
+    "+++"
+  } else if (x > 0.8) {
+    "++"
+  } else if (x >= 0.2) {
+    "+"
+  } else if (x > 0) {
+    "+/-"
+  } else {
+    "-"
+  }
+}
+
+```
+
+# 9. Heatmap color scale
+
+```{r}
+library(RColorBrewer)
+
+coul <- colorRampPalette(brewer.pal(9, "OrRd"))(50)
+
+```
+
+
+```{r}
+col_fun <- circlize::colorRamp2(
+  seq(min(R_oe, na.rm = TRUE),
+      max(R_oe, na.rm = TRUE),
+      length.out = length(coul)),
+  coul
+)
+
+```
+
+# 10. Generate and save heatmap to PDF
+
+```{r}
+pdf(
+  file = output_pdf,
+  width = 8,
+  height = 6,
+  useDingbats = FALSE
+)
+
+Heatmap(
+  as.matrix(R_oe),
+  name = "R_o/e",
+  col = col_fun,
+
+  ## Keep treatment order fixed
+  cluster_columns = FALSE,
+  cluster_rows = TRUE,
+
+  row_names_side = "right",
+  show_row_names = TRUE,
+  show_column_names = TRUE,
+
+  row_names_gp = gpar(fontsize = 10),
+  column_names_gp = gpar(fontsize = 10),
+
+  heatmap_legend_param = list(
+    title = "R_o/e",
+    at = seq(0, 2, by = 0.5),
+    labels = seq(0, 2, by = 0.5)
+  ),
+
+  ## Symbol annotation in each cell
+  cell_fun = function(j, i, x, y, width, height, fill) {
+    grid.text(
+      roe_to_symbol(R_oe[i, j]),
+      x, y,
+      gp = gpar(fontsize = 9, fontface = "bold")
+    )
+  }
+)
+
+dev.off()
+```
+# 11. Interpretation key (for figure legend)
+```{r}
+## +++   Ro/E > 1
+## ++    0.8 < Ro/E ≤ 1
+## +     0.2 ≤ Ro/E ≤ 0.8
+## +/-   0 < Ro/E < 0.2
+## -     Ro/E = 0
+
+```
