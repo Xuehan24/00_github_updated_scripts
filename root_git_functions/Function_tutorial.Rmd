@@ -1,0 +1,76 @@
+---
+title: "Function_tutorial"
+author: "Xuehan Li"
+date: "2025-12-19"
+output: html_document
+---
+# To subset seurat object to fewer cell number but also keep the ratio 
+```{r}
+source("/mnt/home/lixuehan/Functions/subset_seurat_proportional.R")
+```
+
+## Usage
+
+```{r}
+subset <- subset_seurat_proportional(
+  seurat_obj = sce,
+  target_cells = 10000,
+  min_cluster_size = 500,
+  seed = 123
+  )
+```
+
+# To show the marker genes heatmap 
+```{r}
+source("/mnt/home/lixuehan/Functions/generate_marker_heatmap.R")
+```
+
+## Usage
+
+### Prepare a gene list
+```{r}
+marker_genes <- list(
+  Inflam_TAM = c("Cxcl2", "Spp1", "Il1b"),
+  IFN_macro  = c("Isg15", "Ifit1", "Stat1")
+)
+
+```
+### Run the function 
+```{r}
+generate_marker_heatmap(
+  marker_genes,
+  seurat_obj,
+  color_bar_breaks = seq(-1.5, 2.5, length.out = 100)
+)
+
+```
+
+# To check the gene expression vlnplot 
+```{r}
+source("/mnt/home/lixuehan/Functions/gene_expression_violins.R")
+```
+
+## Note: When genes_per_page = "combined", subcluster_var is ignored.
+
+## Usage
+```{r}
+create_gene_expression_violins(
+  seurat_obj     = sce.macro,
+  gene_list      = features,
+  subcluster_var = "cell_type",
+  file_tag       = "IFNandIflam",
+  genes_per_page = "combined"
+  
+)
+```
+
+# To using gene sets to score functional of cell types
+
+```{r}
+source("/mnt/home/lixuehan/Functions/score_signatures_AUCell_heatmap.R")
+```
+
+## Tutorial 
+```
+
+## 
