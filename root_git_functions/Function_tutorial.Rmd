@@ -4,9 +4,9 @@ author: "Xuehan Li"
 date: "2025-12-19"
 output: html_document
 ---
-# To subset seurat object to fewer cell number but also keep the ratio 
+# Subset seurat object to fewer cell number but also keep the ratio 
 ```{r}
-source("/mnt/home/lixuehan/Functions/subset_seurat_proportional.R")
+source("/mnt/home/lixuehan/00git_notebook/root_git_functions/subset_seurat_proportional.R")
 ```
 
 ## Usage
@@ -20,37 +20,43 @@ subset <- subset_seurat_proportional(
   )
 ```
 
-# To show the marker genes heatmap 
+# PLOT_marker_heatmap 
 ```{r}
-source("/mnt/home/lixuehan/Functions/generate_marker_heatmap.R")
+source("/mnt/home/lixuehan/00git_notebook/root_git_functions/generate_marker_heatmap.R")
 ```
 
 ## Usage
 
-### Prepare a gene list
 ```{r}
-marker_genes <- list(
-  Inflam_TAM = c("Cxcl2", "Spp1", "Il1b"),
-  IFN_macro  = c("Isg15", "Ifit1", "Stat1")
+T_subtype_marker_panel_clean <- list(
+  Pan_T = c("CD3D", "CD3E", "TRAC", "TRBC1", "TRBC2"),
+  
+  CD4_lineage = c("CD4", "IL7R", "CCR7", "LTB", "TCF7", "LEF1"),
+  CD8_lineage = c("CD8A", "CD8B", "GZMK", "CTSW"),
+  
+  Treg = c("FOXP3", "IL2RA", "CTLA4", "IKZF2"),
+  
+  Cytotoxic = c("PRF1", "GNLY", "GZMB"),
+  Exhaustion = c("PDCD1", "LAG3", "HAVCR2", "TOX"),
+  
+  MAIT = c("TRAV1-2", "KLRB1", "SLC4A10"),
+  GammaDelta = c("TRDC", "TRGC1", "TRGC2")
 )
 
-```
-### Run the function 
-```{r}
+
+
 generate_marker_heatmap(
-  marker_genes,
-  seurat_obj,
-  color_bar_breaks = seq(-1.5, 2.5, length.out = 100)
+  marker_genes = T_subtype_marker_panel_clean,
+  seurat_obj   = sce
 )
-
 ```
 
-# To check the gene expression vlnplot 
+# PLOT_VIOLIN gene expression
 ```{r}
-source("/mnt/home/lixuehan/Functions/gene_expression_violins.R")
+source("/mnt/home/lixuehan/00git_notebook/root_git_functions/gene_expression_violins.R")
 ```
 
-## Note: When genes_per_page = "combined", subcluster_var is ignored.
+Note: When genes_per_page = "combined", subcluster_var is Ignored.
 
 ## Usage
 ```{r}
@@ -64,13 +70,98 @@ create_gene_expression_violins(
 )
 ```
 
-# To using gene sets to score functional of cell types
+# Plot_score_cluster
 
 ```{r}
-source("/mnt/home/lixuehan/Functions/score_signatures_AUCell_heatmap.R")
+source("/mnt/home/lixuehan/00git_notebook/root_git_functions/score_signatures_AUCell_heatmap.R")
 ```
 
-## Tutorial 
+## Usage
+```{r}
+mhc1_mouse_genes <- list(
+  MHC_I = c("H2-K1", "H2-D1", "B2m"),
+  IFN_Response = c("Ifit1", "Ifit3", "Isg15", "Stat1"),
+  Proliferation = c("Mki67", "Top2a")
+)
 ```
 
-## 
+### Case A: Multiple cell types
+
+```{r}
+res <- score_signatures_AUCell_heatmap(
+  seurat_obj   = sce.macro,          # Seurat object
+  gene_sets    = mhc1_mouse_genes,    # signature list
+  cluster_col  = "cell_type",         # column defining macrophage subtypes
+  treatment_col = "type",             # treatment condition
+  species      = "mouse",
+  scale_heatmap = TRUE
+)
+```
+
+### Case B: Single cell type only
+
+```{r}
+res <- score_signatures_AUCell_heatmap(
+  seurat_obj   = sce.isg15,           # only one macrophage subtype
+  gene_sets    = mhc1_mouse_genes,
+  cluster_col  = "cell_type",
+  treatment_col = "type",
+  species      = "mouse"
+)
+
+```
+
+
+
+# PLOT_Stacked_vln for markers 
+
+```{r}
+source("/mnt/home/lixuehan/00git_notebook/root_git_functions/Beauty_Stacked_Violin_with_annotation.R")
+```
+
+## Usage
+```{r}
+# Define marker panels
+features <- list(
+  Pan_T = c("CD3D"),
+  CD4_T = c("CD4", "IL7R"),
+  CD8_Cytotoxic = c("CD8A", "GZMB"),
+  Proliferating = c("MKI67"),
+  Activated_T = c("CSF2"),
+  B_cell = c("MS4A1", "FCER2", "MEF2B", "IGHG1", "IGHA1"),
+  Myeloid = c("C1QC", "S100A9"),
+  Mast = c("TPSAB1")
+)
+```
+
+
+```{r}
+# Run the plot
+plot_stacked_violin_with_annotation(
+  sce = sce,
+  features = features,
+  manual_width = 20,
+  output_file = "Tcell_stacked_violin.pdf"
+)
+
+
+```
+
+# PLOT TcellSI score comparison between treatment 
+```{r}
+source("/mnt/home/lixuehan/00git_notebook/root_git_functions/score_TcellSI.R")
+
+```
+## Usage
+```{r}
+sce.Tcells <- run_Tcell_AUCell_state_analysis(
+  seurat_obj   = sce.Tcells,
+  group_col    = "type",
+  celltype_col = "cell_type",
+  compare_groups = c("R", "NR"),
+  species = "human"
+)
+```
+
+
+
