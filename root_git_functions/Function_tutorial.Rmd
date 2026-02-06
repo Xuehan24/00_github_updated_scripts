@@ -70,6 +70,39 @@ create_gene_expression_violins(
 )
 ```
 
+# PLOT_Stacked_VIOLIN_for_markers 
+
+```{r}
+source("/mnt/home/lixuehan/00git_notebook/root_git_functions/Beauty_Stacked_Violin_with_annotation.R")
+```
+
+## Usage
+```{r}
+# Define marker panels
+features <- list(
+  Pan_T = c("CD3D"),
+  CD4_T = c("CD4", "IL7R"),
+  CD8_Cytotoxic = c("CD8A", "GZMB"),
+  Proliferating = c("MKI67"),
+  Activated_T = c("CSF2"),
+  B_cell = c("MS4A1", "FCER2", "MEF2B", "IGHG1", "IGHA1"),
+  Myeloid = c("C1QC", "S100A9"),
+  Mast = c("TPSAB1")
+)
+```
+
+
+```{r}
+# Run the plot
+plot_stacked_violin_with_annotation(
+  sce = sce,
+  features = features,
+  manual_width = 20,
+  output_file = "Tcell_stacked_violin.pdf"
+)
+
+
+```
 # Plot_score_cluster
 
 ```{r}
@@ -113,39 +146,6 @@ res <- score_signatures_AUCell_heatmap(
 
 
 
-# PLOT_Stacked_vln for markers 
-
-```{r}
-source("/mnt/home/lixuehan/00git_notebook/root_git_functions/Beauty_Stacked_Violin_with_annotation.R")
-```
-
-## Usage
-```{r}
-# Define marker panels
-features <- list(
-  Pan_T = c("CD3D"),
-  CD4_T = c("CD4", "IL7R"),
-  CD8_Cytotoxic = c("CD8A", "GZMB"),
-  Proliferating = c("MKI67"),
-  Activated_T = c("CSF2"),
-  B_cell = c("MS4A1", "FCER2", "MEF2B", "IGHG1", "IGHA1"),
-  Myeloid = c("C1QC", "S100A9"),
-  Mast = c("TPSAB1")
-)
-```
-
-
-```{r}
-# Run the plot
-plot_stacked_violin_with_annotation(
-  sce = sce,
-  features = features,
-  manual_width = 20,
-  output_file = "Tcell_stacked_violin.pdf"
-)
-
-
-```
 
 # PLOT TcellSI score comparison between treatment 
 ```{r}
@@ -163,5 +163,31 @@ sce.Tcells <- run_Tcell_AUCell_state_analysis(
 )
 ```
 
+# Used in R packages
 
+## Monocle2 
+
+### PLOT_HEATMAP_branch_analysis 
+
+Used in the notebook 
+Trajectory_Analysis
+```{r}
+source("/mnt/home/lixuehan/00git_notebook/root_git_functions/monocle2_branch_heatmap_analysis.R")
+```
+
+## Pyscienic 
+### PLOT_HEATMAP_branch_analysis
+
+Used in the notebook 
+Pyscienic_01_visualize 
+Find the genes which is regulated by certain TF 
+```{r}
+source("/mnt/home/lixuehan/00git_notebook/root_git_functions/pyscienic_find_tf_regulated_genes.R")
+```
+
+
+
+```{r}
+
+```
 

@@ -1,0 +1,123 @@
+---
+title: "00_Merge_data"
+author: "Xuehan Li"
+date: "2026-01-29"
+output: html_document
+---
+
+```{r}
+library(Seurat)
+
+# Tissue sample list
+tissue_samples <- c("CHY","ZGS","BBH","DSM","LSF","XAC","ZDZ")
+
+# Base folder
+base_dir <- "/mnt/home/lixuehan/Sce_Project/GJ24141_wang/00_arranged_raw_data/scRNA/Tissue"
+
+# Function to build path to each Seurat rds
+get_rds_path <- function(sample) {
+
+  # NR samples
+  if(sample %in% c("CHY","ZGS")) {
+    return(file.path(base_dir, "NR", sample, "step4", paste0(sample, ".rds")))
+  }
+
+  # R samples
+  return(file.path(base_dir, "R", sample, "step4", paste0(sample, ".rds")))
+}
+
+# Check paths
+rds_files <- sapply(tissue_samples, get_rds_path)
+rds_files
+
+```
+
+```{r}
+tissue_list <- lapply(tissue_samples, function(s){
+
+  obj <- readRDS(get_rds_path(s))
+
+  # Add sample name
+  obj$Sample <- s
+
+  # Add response group
+  obj$Response <- ifelse(s %in% c("CHY","ZGS"), "NR", "R")
+
+  return(obj)
+})
+
+names(tissue_list) <- tissue_samples
+
+```
+
+
+```{r}
+sce_tissue <- merge(
+  tissue_list[[1]],
+  y = tissue_list[-1],
+  add.cell.ids = tissue_samples,
+  project = "GJ24141_Tissue"
+)
+
+sce_tissue
+
+```
+```{r}
+table(sce_tissue$Sample)
+table(sce_tissue$Response)
+
+```
+```{r}
+sce_tissue
+```
+
+```{r}
+sce <- sce_tissue
+```
+
+```{r}
+sce <- NormalizeData(sce)
+
+```
+
+```{r}
+sce <- FindVariableFeatures(sce)
+
+```
+
+```{r}
+sce <- ScaleData(sce)
+
+```
+
+```{r}
+class(sce[["RNA"]])
+```
+
+
+```{r}
+sce_tissue <- sce
+
+```
+
+
+# Save 
+
+```{r}
+dir.create(
+  "/mnt/home/lixuehan/Sce_Project/GJ24141_wang/00_Merged_seurat_object",
+  recursive = TRUE,
+  showWarnings = FALSE
+)
+
+```
+
+
+```{r}
+saveRDS(
+  sce_tissue,
+  file = "/mnt/home/lixuehan/Sce_Project/GJ24141_wang/00_Merged_seurat_object/sce_tissue_merged_raw.rds"
+)
+
+```
+

@@ -1,0 +1,455 @@
+---
+title: "MR_for_CRYAB_fibroblast_ovarycancer_TEST_MULTIPLE_GWAS"
+author: "Xuehan Li"
+date: "2026-01-23"
+output: html_document
+---
+
+
+ 
+# Testing code for multiple GWAS to test MR one by one and compare the results
+https://opengwas.io/datasets/
+
+Step 1: Define multiple outcome GWAS IDs
+
+```{r}
+ovarian_gwas_list <- c(
+  "ieu-a-1237",          # example: ovarian cancer survival
+  "ebi-a-GCST90018668",
+  "ieu-a-1121"
+  # example: another ovarian cancer GWAS
+)
+
+```
+
+
+Step 2 — Define SNP chunking ONCE (reuse for all GWAS)
+
+```{r}
+chunk_size <- 50
+
+snp_chunks <- split(
+  exposure_data_MR$SNP,
+  ceiling(seq_along(exposure_data_MR$SNP) / chunk_size)
+)
+
+```
+
+Step 3 — Batch download outcome data
+(GWAS × SNP chunks × delay)
+
+This will output like 
+outcome_chunks/
+├── ieu-a-1234/
+│   ├── outcome_chunk_1_of_8.rds
+│   ├── outcome_chunk_2_of_8.rds
+│   ├── ...
+│   └── chunk_log.rds
+├── ebi-a-GCST90018668/
+│   ├── outcome_chunk_1_of_8.rds
+│   ├── ...
+│   └── chunk_log.rds
+
+
+```{r}
+dir.create("outcome_chunks", showWarnings = FALSE)
+
+for (gwas_id in ovarian_gwas_list) {
+
+  message("===== Processing GWAS: ", gwas_id, " =====")
+
+  gwas_dir <- file.path("outcome_chunks", gwas_id)
+  dir.create(gwas_dir, showWarnings = FALSE)
+
+  chunk_log <- list()
+
+  for (i in seq_along(snp_chunks)) {
+
+    message("GWAS ", gwas_id,
+            " | chunk ", i, "/", length(snp_chunks),
+            " | SNPs: ", length(snp_chunks[[i]]))
+
+    chunk_file <- file.path(
+      gwas_dir,
+      paste0("outcome_chunk_", i, "_of_", length(snp_chunks), ".rds")
+    )
+
+    tryCatch({
+
+      chunk_data <- extract_outcome_data(
+        snps     = snp_chunks[[i]],
+        outcomes = gwas_id
+      )
+
+      saveRDS(chunk_data, chunk_file)
+
+      chunk_log[[i]] <- list(
+        chunk      = i,
+        status     = "success",
+        snps_req   = length(snp_chunks[[i]]),
+        snps_found = nrow(chunk_data)
+      )
+
+      message("✓ Saved: ", chunk_file)
+
+    }, error = function(e) {
+
+      chunk_log[[i]] <- list(
+        chunk    = i,
+        status   = "error",
+        message  = e$message
+      )
+
+      message("✗ ERROR in chunk ", i, ": ", e$message)
+    })
+
+    # ---- CRITICAL: pause between SNP chunks ----
+    if (i < length(snp_chunks)) {
+      message("Sleeping 10 minutes to respect OpenGWAS limits...")
+      Sys.sleep(600)
+    }
+  }
+
+  # Save per-GWAS log
+  saveRDS(
+    chunk_log,
+    file = file.path(gwas_dir, "chunk_log.rds")
+  )
+
+  # ---- CRITICAL: pause between GWAS ----
+  message("Finished GWAS ", gwas_id,
+          ". Sleeping 30 minutes before next GWAS...")
+  Sys.sleep(1800)
+}
+
+```
+
+
+## Combine the chunks 
+
+Output will get 
+outcome_combined/
+├── outcome_combined_ieu-a-1234_CRYAB_fibroblast.rds
+├── outcome_combined_ebi-a-GCST90018668_CRYAB_fibroblast.rds
+├── ...
+
+```{r}
+# Parent directory containing GWAS folders
+parent_dir <- "outcome_chunks"
+
+# List all GWAS directories
+gwas_dirs <- list.dirs(
+  parent_dir,
+  full.names = TRUE,
+  recursive = FALSE
+)
+
+# Create output directory for combined outcome data
+dir.create("outcome_combined", showWarnings = FALSE)
+
+# Loop over each GWAS
+for (gwas_dir in gwas_dirs) {
+
+  gwas_id <- basename(gwas_dir)
+  message("===== Combining GWAS: ", gwas_id, " =====")
+
+  # List chunk files
+  chunk_files <- list.files(
+    gwas_dir,
+    pattern = "^outcome_chunk_.*\\.rds$",
+    full.names = TRUE
+  )
+
+  if (length(chunk_files) == 0) {
+    message("⚠ No chunk files found for ", gwas_id, ", skipping.")
+    next
+  }
+
+  # Read chunks
+  outcome_list <- lapply(chunk_files, readRDS)
+
+  # Identify common columns across chunks
+  common_cols <- Reduce(
+    intersect,
+    lapply(outcome_list, colnames)
+  )
+
+  if (length(common_cols) == 0) {
+    message("✗ No common columns for ", gwas_id, ", skipping.")
+    next
+  }
+
+  # Combine chunks safely
+  outcome_data_MR <- do.call(
+    rbind,
+    lapply(outcome_list, function(x) x[, common_cols, drop = FALSE])
+  )
+
+  # Remove duplicate SNPs
+  outcome_data_MR <- outcome_data_MR[
+    !duplicated(outcome_data_MR$SNP),
+  ]
+
+  message(
+    "✓ Combined SNPs: ",
+    nrow(outcome_data_MR)
+  )
+
+  # Save with informative filename
+  saveRDS(
+    outcome_data_MR,
+    file = file.path(
+      "outcome_combined",
+      paste0(
+        "outcome_combined_",
+        gwas_id,
+        "_CRYAB_fibroblast.rds"
+      )
+    )
+  )
+
+  message("✓ Saved outcome_combined_", gwas_id, "_CRYAB_fibroblast.rds\n")
+}
+
+```
+## validate each combined GWAS outcome file before using it in MR
+
+```{r}
+validation_results <- lapply(outcome_files, function(f) {
+  x <- readRDS(f)
+
+  list(
+    file = basename(f),
+    n_snps = nrow(x),
+    missing_cols = setdiff(required_cols, colnames(x)),
+    n_overlap = length(intersect(exposure_data_MR$SNP, x$SNP)),
+    n_na = sum(!complete.cases(x[, required_cols]))
+  )
+})
+
+validation_results
+
+```
+
+## Decide which to drop and keep
+
+KEEP a GWAS if and only if:
+
+    no missing required columns
+
+    ≥ 20 overlapping SNPs
+
+    missing data not excessive
+
+    total SNP count reasonable
+
+```{r}
+decision_table <- do.call(
+  rbind,
+  lapply(validation_results, function(v) {
+    data.frame(
+      file = v$file,
+      n_snps = v$n_snps,
+      n_overlap = v$n_overlap,
+      missing_cols = length(v$missing_cols),
+      n_na = v$n_na,
+      decision = ifelse(
+        length(v$missing_cols) == 0 &&
+        v$n_overlap >= 20 &&
+        v$n_snps >= 30,
+        "KEEP",
+        "DROP"
+      ),
+      stringsAsFactors = FALSE
+    )
+  })
+)
+
+decision_table
+
+
+```
+```{r}
+gwas_keep <- decision_table$file[
+  decision_table$decision == "KEEP"
+]
+
+gwas_keep
+
+```
+
+
+
+#  generate MR object (Loop for each GWAS source)
+
+Build full paths for KEEP GWAS only
+
+```{r}
+outcome_files_keep <- file.path(
+  "outcome_combined",
+  gwas_keep
+)
+
+outcome_files_keep
+
+```
+
+Loop MR ONLY over KEEP GWAS
+
+```{r}
+mr_results <- list()
+harmonised_data <- list()
+usable_dat_names <- character()  # <- this records usable dat names
+
+for (f in outcome_files_keep) {
+
+  gwas_id <- gsub(
+    "outcome_combined_|_CRYAB_fibroblast\\.rds",
+    "",
+    basename(f)
+  )
+
+  dat_name <- paste0("dat_", gwas_id)
+
+  message("===== Processing GWAS: ", gwas_id, " =====")
+
+  # Load outcome data
+  outcome_data_MR <- readRDS(f)
+
+  # Harmonise
+  dat <- harmonise_data(
+    exposure_data_MR,
+    outcome_data_MR
+  )
+
+  n_keep <- sum(dat$mr_keep)
+
+  if (n_keep < 10) {
+    message(
+      "⚠ ", dat_name,
+      " has only ", n_keep,
+      " SNPs after harmonisation — skipped."
+    )
+    next
+  }
+
+  # Run MR
+  res <- mr(dat)
+
+  # Store with informative names
+  mr_results[[gwas_id]] <- res
+  harmonised_data[[dat_name]] <- dat
+  usable_dat_names <- c(usable_dat_names, dat_name)
+
+  message(
+    "✓ Created ", dat_name,
+    " | SNPs used: ", n_keep
+  )
+}
+
+```
+
+A list of all usable dat names
+
+```{r}
+usable_dat_names
+
+```
+
+Accessing a specific dat
+```{r}
+harmonised_data[["dat_ieu-a-1237"]]
+```
+
+# MR analysis 
+
+## Generat plots 
+
+For each GWAS (dat_*), generate and save MR diagnostic plots with filenames that clearly correspond to the GWAS ID.
+
+Plots we will generate:
+
+Scatter plot
+
+Forest plot
+
+Funnel plot
+
+Leave-one-out (LOO) plot
+
+```{r}
+dir.create("MR_plots", showWarnings = FALSE)
+dir.create("MR_plots/scatter", showWarnings = FALSE)
+dir.create("MR_plots/forest", showWarnings = FALSE)
+dir.create("MR_plots/funnel", showWarnings = FALSE)
+dir.create("MR_plots/loo", showWarnings = FALSE)
+
+```
+
+Loop over each GWAS and generate plots ONLY
+
+```{r}
+for (dat_name in names(harmonised_data)) {
+
+  dat <- harmonised_data[[dat_name]]
+  gwas_id <- sub("^dat_", "", dat_name)
+
+  message("===== Generating plots for ", gwas_id, " =====")
+
+  ## --- 1. Scatter plot (IVW + Egger + Weighted Median) ---
+  res <- mr(
+    dat,
+    method_list = c(
+      "mr_ivw",
+      "mr_egger_regression",
+      "mr_weighted_median"
+    )
+  )
+
+  scatter_plot <- mr_scatter_plot(res, dat)[[1]]
+
+  ggsave(
+    filename = paste0("MR_plots/scatter/scatter_", gwas_id, ".pdf"),
+    plot = scatter_plot,
+    width = 6,
+    height = 5
+  )
+
+  ## --- 2. Forest plot ---
+  single_res <- mr_singlesnp(dat)
+  forest_plot <- mr_forest_plot(single_res)[[1]]
+
+  ggsave(
+    filename = paste0("MR_plots/forest/forest_", gwas_id, ".pdf"),
+    plot = forest_plot,
+    width = 6,
+    height = 7
+  )
+
+  ## --- 3. Funnel plot ---
+  funnel_plot <- mr_funnel_plot(single_res)[[1]]
+
+  ggsave(
+    filename = paste0("MR_plots/funnel/funnel_", gwas_id, ".pdf"),
+    plot = funnel_plot,
+    width = 6,
+    height = 5
+  )
+
+  ## --- 4. Leave-one-out plot ---
+  loo_res <- mr_leaveoneout(dat)
+  loo_plot <- mr_leaveoneout_plot(loo_res)[[1]]
+
+  ggsave(
+    filename = paste0("MR_plots/loo/loo_", gwas_id, ".pdf"),
+    plot = loo_plot,
+    width = 6,
+    height = 7
+  )
+
+  message("✓ Plots saved for ", gwas_id, "\n")
+}
+
+```
+
+

@@ -1,7 +1,7 @@
 ---
-title: "GJ24141_Generate_Analysed_Cellchat"
+title: "2025_12_11_Generate_Analysed_Cellchat"
 author: "Xuehan Li"
-date: "2025-02-04"
+date: "2025-12-11"
 output: html_document
 ---
 # Setup
@@ -36,48 +36,118 @@ invisible(lapply(required_pkgs, library, character.only = TRUE))
 ``` 
 
 ```{r}
-sce_subtype_ident <- readRDS("/mnt/home/lixuehan/Sce_Project/GJ24141/00_important_data/sce_subtype_ident.rds")
-```
-
-
-```{r}
-sce_subtype_ident$cell_type <- as.character(Idents(sce_subtype_ident))
-
+sce.celltype <- readRDS("/mnt/home/lixuehan/Sce_Project/GJ24541/V3_Analysis/03_Cell_type/sce_celltype_annotated.rds")
 ```
 
 ```{r}
-table(sce_subtype_ident$cell_type)
+table(sce.celltype$cell_type)
+
 ```
 
+macrophages subcluster
+```{r}
+sce.macro <- readRDS("/mnt/home/lixuehan/Sce_Project/GJ24541/V3_Analysis/04_Macro/macrophage_subtype_annotated.rds")
+table(sce.macro$cell_type)
+```
+
+
+T cell subcluster 
+```{r}
+sce.res04.final.Tcells <- readRDS("/mnt/home/lixuehan/Sce_Project/GJ24541/V3_Analysis/13_Tcells/sce_Tcells_res04_clusters_final_annotated.rds")
+table(sce.res04.final.Tcells$cell_type)
+```
+
+# STEP: Map macrophage subclusters into the refined cell-type column
+We overwrite cell_type_refined only for macrophage cells by matching cell barcodes between the macrophage subcluster object and the full object.
+```{r}
+sce.celltype$cell_type_refined <- as.character(sce.celltype$cell_type)
+
+```
+
+# STEP: Map macrophage subclusters into the refined cell-type column
+
+We overwrite cell_type_refined only for macrophage cells by matching cell barcodes between the macrophage subcluster object and the full object.
+
+```{r}
+# Make sure macrophage labels are strings (prevents factor-level issues / numeric leakage)
+sce.macro$cell_type <- as.character(sce.macro$cell_type)
+
+# Overlapping cells between full object and macrophage subcluster object
+macro.cells <- intersect(colnames(sce.celltype), colnames(sce.macro))
+
+# Map macrophage subclusters back onto the full object
+sce.celltype$cell_type_refined[macro.cells] <- sce.macro$cell_type[macro.cells]
+
+
+```
+
+```{r}
+table(sce.celltype$cell_type_refined)
+```
+
+# STEP: Map T-cell subclusters into the refined cell-type column
+
+We overwrite cell_type_refined only for T-cell barcodes by matching cells between the T-cell subcluster object and the full object.
+```{r}
+# Ensure T-cell labels are character (avoid factor / numeric leakage)
+sce.res04.final.Tcells$cell_type <- as.character(sce.res04.final.Tcells$cell_type)
+
+# Identify overlapping T-cell barcodes
+tcell.cells <- intersect(colnames(sce.celltype), colnames(sce.res04.final.Tcells))
+
+# Map T-cell subclusters back to the full object
+sce.celltype$cell_type_refined[tcell.cells] <-
+  sce.res04.final.Tcells$cell_type[tcell.cells]
+
+
+```
+
+# STEP: Validate refined cell-type annotations after back-projection
+
+```{r}
+table(sce.celltype$cell_type_refined)
+
+```
 # STEP: Subset all macrophages plus NK cells and exhausted CD8 T cells
 
 We subset the full object using cell_type_refined to keep all macrophage subclusters and two specific T/NK populations in a single object.
 
 ```{r}
-
-clusters_keep <- c(
-  "Treg",
-  "Naive_B",
-  "Plasma cells",
-  "Memory_B",
-  "CD8_Interferon_Activated_T",
-  "CD4_Naive_T",
-  "CD8_Cytotoxic_T",
-  "Epithelial cells"
+cells.keep <- sce.celltype$cell_type_refined %in% c(
+  # macrophages
+  "C1q_Macrophages",
+  "S100a11_Macrophages",
+  "Isg15_Macrophages",
+  "Proliferating_Macrophages",
+  "Sema3a_Macrophages",
+  "H2_Macrophages",
+  "S100a8_Macrophages",
+  # T / NK subsets
+  "NK_cells",
+  "Exhausted_CD8_Tcells"
 )
 
-sce_subset <- subset(
-  sce_subtype_ident,
-  idents = clusters_keep
+sce.subset.mac_T <- subset(
+  sce.celltype,
+  cells = colnames(sce.celltype)[cells.keep]
 )
 
 ```
 
 ```{r}
-table(Idents(sce_subset))
+table(sce.subset.mac_T$cell_type_refined)
 ```
+# STEP: Set refined labels as both cell_type and active identities
+
+We overwrite the cell_type metadata with cell_type_refined and set it as the active identity so downstream analyses use the refined labels consistently.
+
 ```{r}
-table(sce_subset$cell_type)
+# Overwrite cell_type with refined annotations
+sce.subset.mac_T$cell_type <- sce.subset.mac_T$cell_type_refined
+
+# Set active identities
+Idents(sce.subset.mac_T) <- sce.subset.mac_T$cell_type
+
 ```
 
 # STEP: Save the refined macrophage–T/NK subset as an informative RDS file
@@ -87,18 +157,21 @@ getwd()
 
 ```{r}
 saveRDS(
-  sce_subset,
-  file = "/mnt/home/lixuehan/Sce_Project/GJ24141/06_Cellchat/GJ24141_epi_T_B_sce.rds"
+  sce.subset.mac_T,
+  file = "sce_macrophages_NK_exhaustedCD8_refined_celltype_Idents.rds"
 )
 
 ```
 
+```{r}
+sce.subset.mac_T <- readRDS(
+  "sce_macrophages_NK_exhaustedCD8_refined_celltype_Idents.rds"
+)
+
+```
 
 ```{r}
-table(sce_subset$cell_type, sce_subset$type)
-```
-```{r}
-sce_subset
+sce.subset.mac_T
 ```
 
 !!! Do not run when this with *one subcluster-type is 0 cells inside* which cause the factor problem NC Bi_PD1 RT_PD1 RT_Bi_PD1 Tumor cells 19201 17744 17306 13893 Macrophages 6052 9218 9348 9288 CAF 1636 1847 310 489 T cells 1365 1722 695 261 Fibroblasts 62 41 571 359 DCs 157 125 10 9 B cells 86 132 5 0 Do not run object like this
@@ -109,18 +182,19 @@ sce_subset
 ### Subset the object to 7000 cells
 
 ```{r}
-source("/mnt/home/lixuehan/00git_notebook/root_git_functions/subset_seurat_proportional.R")
+source("/mnt/home/lixuehan/Functions/subset_seurat_proportional.R")
 
 cat("Creating proportional subset with all clusters...\n")
-sce.subset <- subset_seurat_proportional(seurat_obj = sce_subset,
+sce.subset <- subset_seurat_proportional(seurat_obj = sce.subset.mac_T,
                                          target_cells = 7000,
                                          min_cluster_size = 1200)
 ```
 # ！！！set the treatment type order
 ```{r}
-type <- c("NR", "R")
+type <- c("NC", "Bi_PD1", "RT_PD1", "RT_Bi_PD1")
 type <- type[type %in% unique(sce.subset$type)]
 
+type
 ```
 
 
@@ -137,14 +211,13 @@ cellchat <- cellchat_cellchat
 
 cellchat
 ```
-
 ```{r}
 ### ===============================
 ### Enforce treatment order (FIX)
 ### ===============================
 
-# Desired biological order (NR vs R)
-treatment_order <- c("NR", "R")
+# Desired biological order
+treatment_order <- c("NC", "Bi_PD1", "RT_PD1", "RT_Bi_PD1")
 
 # Get treatments actually present in the data, but keep desired order
 type <- treatment_order[treatment_order %in% unique(sce.subset$type)]
@@ -152,17 +225,17 @@ type <- treatment_order[treatment_order %in% unique(sce.subset$type)]
 # CHECKING STEP (IMPORTANT)
 print("Treatment processing order (FINAL):")
 print(type)
-```
 
-
-```{r}
 ### ===============================
 ### CellChat database setup
 ### ===============================
 
 cellchat_db <- CellChatDB.mouse
+
+# Show database structure
 showDatabaseCategory(cellchat_db)
 
+# Use subset of CellChatDB for cell-cell communication analysis
 cellchat_db_subset <- subsetDB(
   cellchat_db,
   search = "Secreted Signaling",
@@ -174,87 +247,70 @@ cellchat_db_subset <- subsetDB(
 ### ===============================
 
 cellchat_list <- list()
-```
 
-
-```{r}
 ### ===============================
-### Create CellChat objects per treatment (NR / R)
+### Create CellChat objects per treatment
 ### ===============================
 
 for (treatment in type) {
 
-  message("Processing: ", treatment)
+  print(paste("Processing:", treatment))
 
-  # cells for this treatment
+  # Get cells for current treatment
   cell_subset <- rownames(cellchat@meta)[cellchat@meta$type == treatment]
 
-  # subset expression + metadata
+  # Subset data and metadata
   subset_data <- cellchat@data[, cell_subset, drop = FALSE]
   subset_meta <- cellchat@meta[cell_subset, , drop = FALSE]
 
-  # sanity checks
-  message("Cell types in subset:")
+  # Check cell types
+  print("Cell types in subset:")
   print(table(subset_meta$cell_type))
-  message("Number of cells: ", ncol(subset_data))
+  print(paste("Dimensions:", ncol(subset_data), "cells"))
 
-  # create CellChat object
+  # Create CellChat object
   cellchat_obj <- createCellChat(
-    object   = subset_data,
-    meta     = subset_meta,
+    object = subset_data,
+    meta = subset_meta,
     group.by = "cell_type"
   )
 
-  # assign DB immediately
-  cellchat_obj@DB <- cellchat_db_subset
-
-  # store
+  # Store object
   cellchat_list[[treatment]] <- cellchat_obj
 }
 
-```
+### ===============================
+### Check cell type distributions
+### ===============================
 
+print("Cell types distribution in processed objects:")
+for (treatment in names(cellchat_list)) {
+  print(paste(treatment, ":"))
+  print(table(cellchat_list[[treatment]]@meta$ident))
+}
 
-```{r}
 ### ===============================
 ### Run CellChat analysis per treatment
 ### ===============================
 
-future::plan("multisession", workers = 4)
-
 for (treatment in names(cellchat_list)) {
 
-  message("=== Analyzing ", treatment, " ===")
+  print(paste("=== Analyzing", treatment, "==="))
 
   current_cellchat <- cellchat_list[[treatment]]
 
-  ## -------------------------------
-  ## FIX 1: enforce signaling genes
-  ## -------------------------------
-  current_cellchat <- subsetData(
-    current_cellchat,
-    features = rownames(current_cellchat@data)
-  )
+  # Set database
+  current_cellchat@DB <- cellchat_db_subset
 
-  ## -------------------------------
-  ## FIX 2: safety guard
-  ## -------------------------------
-  if (is.null(current_cellchat@data.signaling) ||
-      nrow(current_cellchat@data.signaling) == 0) {
+  # Subset data
+  current_cellchat <- subsetData(current_cellchat)
 
-    message("Skipping ", treatment, ": no signaling genes after subsetting")
-    next
-  }
-
-  ## -------------------------------
-  ## Overexpression analysis
-  ## -------------------------------
+  # Identify overexpressed genes & interactions
   current_cellchat <- identifyOverExpressedGenes(current_cellchat)
+  future::plan("multisession", workers = 4)
   current_cellchat <- identifyOverExpressedInteractions(current_cellchat)
 
-  ## -------------------------------
-  ## Communication probability
-  ## -------------------------------
+  # Compute communication probability
   tryCatch({
 
     current_cellchat <- computeCommunProb(
@@ -270,16 +326,16 @@ for (treatment in names(cellchat_list)) {
     current_cellchat <- computeCommunProbPathway(current_cellchat)
     current_cellchat <- aggregateNet(current_cellchat)
 
-    message(treatment, " network counts:")
+    print(paste(treatment, "network counts:"))
     print(current_cellchat@net$count)
 
-    message(treatment, " network weights:")
+    print(paste(treatment, "network weights:"))
     print(current_cellchat@net$weight)
 
   }, error = function(e) {
 
-    message("Error in ", treatment, ": ", e$message)
-    message("Retrying with relaxed parameters...")
+    print(paste("Error in", treatment, ":", e$message))
+    print("Trying simpler parameters...")
 
     current_cellchat <- computeCommunProb(
       current_cellchat,
@@ -288,16 +344,18 @@ for (treatment in names(cellchat_list)) {
       raw.use = TRUE
     )
 
-    current_cellchat <- filterCommunication(
-      current_cellchat,
-      min.cells = 5
-    )
+    if (!is.null(current_cellchat@net)) {
+      current_cellchat <- filterCommunication(
+        current_cellchat,
+        min.cells = 5
+      )
+      print(paste(treatment, "partial analysis completed"))
+    }
   })
 
-  ## update list
+  # Update object
   cellchat_list[[treatment]] <- current_cellchat
 }
-
 ```
 
 

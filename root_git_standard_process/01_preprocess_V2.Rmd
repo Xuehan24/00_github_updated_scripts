@@ -1,0 +1,2759 @@
+---
+title: "01_preprocess"
+author: "Xuehan Li"
+date: "2026-01-29"
+output: html_document
+---
+
+# 0. Configuration and Setup
+
+```{r}
+cat("=== SINGLE-CELL RNA-SEQ PREPROCESSING PIPELINE ===\n")
+
+# Set up error handling and warnings
+options(warn = 1) # Show warnings immediately
+options(stringsAsFactors = FALSE)
+options(future.globals.maxSize = 20000 * 1024^2)
+```
+
+# Load Packages
+
+```{r}
+library(scRNAseq)
+library(Seurat)
+library(dplyr)
+library(ggplot2)
+library(magrittr)
+library(gtools)
+library(stringr)
+library(Matrix)
+library(tidyverse)
+library(patchwork)
+library(data.table)
+library(RColorBrewer)
+library(ggpubr)
+library(ggsci)
+library(data.table)
+library(harmony)
+library(DoubletFinder)  #只能估计异源双细胞，需先校正
+library(clustree)
+```
+
+# Load Seurat object
+
+```{r}
+sce.ori <- readRDS(file =  "/mnt/home/lixuehan/Sce_Project/GJ24141_wang/00_Merged_seurat_object/sce_tissue_merged_raw.rds")
+```
+
+# Set output path 
+
+```{r}
+# ===============================
+# Project root (edit once)
+# ===============================
+PROJECT_DIR <- "/mnt/home/lixuehan/Sce_Project/GJ24141_wang"
+
+# Main preprocessing folder
+OUTDIR_PREPROCESS <- file.path(PROJECT_DIR, "01_Preprocess")
+
+```
+
+
+```{r}
+sce <- sce_tissue
+```
+
+# Step1. Initial Quality Metrics (per cell)
+
+```{r}
+cat("\n")
+cat(paste(rep("=", 60), collapse = ""), "\n")
+cat("STEP 1: INITIAL QUALITY METRICS CALCULATION\n")
+cat(paste(rep("=", 60), collapse = ""), "\n\n")
+```
+
+# 1. JOIN LAYERS (Optional)
+
+```{r}
+
+cat("1. Joining layers...\n")
+sce <- JoinLayers(sce)
+cat("   ✓ Layers joined\n")
+
+```
+
+# 2. MITOCHONDRIAL GENES
+
+```{r}
+cat("2. Calculating mitochondrial gene percentage...\n")
+
+sce[["percent.mt"]] <- PercentageFeatureSet(
+  sce,
+  pattern = "^MT-"
+)
+
+cat("   ✓ Mitochondrial percentage calculated (human: MT-)\n")
+
+
+```
+
+# 3. RIBOSOMAL GENES
+
+```{r}
+
+cat("3. Calculating ribosomal gene percentage...\n")
+
+sce[["percent.Ribo"]] <- PercentageFeatureSet(
+  sce,
+  pattern = "^RP[SL]"
+)
+
+cat("   ✓ Ribosomal percentage calculated (human: RPS/RPL)\n")
+
+
+```
+
+# 4. CELL COUNT STATISTICS
+
+```{r}
+
+cat("\n")
+cat(paste(rep("-", 40), collapse = ""), "\n")
+cat("CELL COUNT SUMMARY\n")
+cat(paste(rep("-", 40), collapse = ""), "\n")
+
+raw_cell <- sce@meta.data
+raw_count <- table(raw_cell$orig.ident)
+
+for (sample in names(raw_count)) {
+  cat(sprintf("  %-15s: %6d cells\n", sample, raw_count[sample]))
+}
+
+total_cells <- sum(raw_count)
+cat(sprintf("\n  %-15s: %6d cells\n", "TOTAL", total_cells))
+
+```
+
+# 5. QC METRICS SUMMARY
+
+```{r}
+
+cat("\n")
+cat(paste(rep("-", 40), collapse = ""), "\n")
+cat("QC METRICS DISTRIBUTION SUMMARY\n")
+cat(paste(rep("-", 40), collapse = ""), "\n")
+
+qc_metrics <- c("nFeature_RNA", "nCount_RNA", "percent.mt", "percent.Ribo")
+for (metric in qc_metrics) {
+  values <- sce[[metric]][,1]
+
+  q1 <- quantile(values, 0.25)
+  median_val <- median(values)
+  q3 <- quantile(values, 0.75)
+  q95 <- quantile(values, 0.95)
+  q99 <- quantile(values, 0.99)
+
+  cat(sprintf("\n%-15s:\n", metric))
+  cat(sprintf("  Range:      %.1f - %.1f\n", min(values), max(values)))
+  cat(sprintf("  Median:     %.1f\n", median_val))
+  cat(sprintf("  IQR:        %.1f - %.1f\n", q1, q3))
+  cat(sprintf("  95th %%ile:  %.1f\n", q95))
+  cat(sprintf("  99th %%ile:  %.1f\n", q99))
+}
+
+```
+
+# 6. GENERATE INITIAL PLOTS (NO LIMITS) - ORIGINAL FORMAT
+
+
+```{r}
+
+
+
+# ===============================
+# BEFORE QC plots (Default view)
+# ===============================
+OUTDIR_QC_BEFORE <- file.path(OUTDIR_PREPROCESS, "01_Before_QC_Plots")
+
+dir.create(OUTDIR_QC_BEFORE,
+           recursive = TRUE,
+           showWarnings = FALSE)
+
+
+# ===============================
+# AFTER QC plots (Manual limits)
+# ===============================
+OUTDIR_QC_AFTER <- file.path(OUTDIR_PREPROCESS, "02_After_QC_Plots")
+
+dir.create(OUTDIR_QC_AFTER,
+           recursive = TRUE,
+           showWarnings = FALSE)
+
+
+cat("✓ QC folders created:\n")
+cat("  BEFORE (default):", OUTDIR_QC_BEFORE, "\n")
+cat("  AFTER  (manual): ", OUTDIR_QC_AFTER, "\n\n")
+
+
+
+```
+
+```{r}
+cat("\n")
+cat(paste(rep("=", 60), collapse = ""), "\n")
+cat("GENERATING BEFORE QC PLOTS - DEFAULT VIEW\n")
+cat(paste(rep("=", 60), collapse = ""), "\n\n")
+
+# ===============================
+# 1. Violin QC plots (BEFORE)
+# ===============================
+vln_plot_default <- VlnPlot(
+  sce,
+  features = c("nFeature_RNA", "nCount_RNA",
+               "percent.mt", "percent.Ribo"),
+  group.by = "orig.ident",
+  pt.size = 0,
+  ncol = 2
+) +
+  plot_annotation(
+    title = "QC METRICS - BEFORE VIEW (Default)",
+    subtitle = paste("Total cells:", total_cells)
+  )
+
+pdf(
+  file = file.path(OUTDIR_QC_BEFORE, "01_QC_ViolinPlots_Before_Default.pdf"),
+  width = 12,
+  height = 10
+)
+print(vln_plot_default)
+dev.off()
+
+cat("✓ BEFORE violin QC plot saved\n")
+
+
+# ===============================
+# 2. Scatter QC plots (BEFORE)
+# ===============================
+p1_default <- FeatureScatter(
+  sce,
+  feature1 = "nCount_RNA",
+  feature2 = "percent.mt",
+  group.by = "orig.ident",
+  raster = FALSE
+) + labs(title = "Depth vs Mito %")
+
+p2_default <- FeatureScatter(
+  sce,
+  feature1 = "nCount_RNA",
+  feature2 = "nFeature_RNA",
+  group.by = "orig.ident",
+  raster = FALSE
+) + labs(title = "Depth vs Genes")
+
+p3_default <- FeatureScatter(
+  sce,
+  feature1 = "percent.mt",
+  feature2 = "nFeature_RNA",
+  group.by = "orig.ident",
+  raster = FALSE
+) + labs(title = "Mito % vs Genes")
+
+p4_default <- FeatureScatter(
+  sce,
+  feature1 = "percent.Ribo",
+  feature2 = "nFeature_RNA",
+  group.by = "orig.ident",
+  raster = FALSE
+) + labs(title = "Ribo % vs Genes")
+
+scatter_plot_default <- (p1_default + p2_default) /
+  (p3_default + p4_default) +
+  plot_annotation(title = "QC SCATTER PLOTS - BEFORE VIEW (Default)")
+
+pdf(
+  file = file.path(OUTDIR_QC_BEFORE, "02_QC_ScatterPlots_Before_Default.pdf"),
+  width = 16,
+  height = 12
+)
+print(scatter_plot_default)
+dev.off()
+
+cat("✓ BEFORE scatter QC plot saved\n")
+
+```
+# 7. DISPLAY DEFAULT PLOTS FOR MANUAL REVIEW
+
+```{r}
+
+cat("\n")
+cat(paste(rep("=", 60), collapse = ""), "\n")
+cat("MANUAL REVIEW - DEFAULT PLOTS\n")
+cat(paste(rep("=", 60), collapse = ""), "\n\n")
+
+cat("Default plots are now displayed.\n")
+cat("Please review and note appropriate viewing limits:\n\n")
+
+cat("QUESTIONS TO CONSIDER:\n")
+cat("1. What is a reasonable maximum for nFeature_RNA to view?\n")
+cat("2. What is a reasonable maximum for nCount_RNA to view?\n")
+cat("3. What is a reasonable maximum for percent.mt to view?\n")
+cat("4. What is a reasonable maximum for percent.Ribo to view?\n\n")
+
+cat("After reviewing, you will set viewing limits in the next step.\n")
+
+# Display default plots
+print(vln_plot_default)
+print(scatter_plot_default)
+```
+
+# 8. MANUALLY SET VIEWING LIMITS
+
+```{r}
+
+cat("\n")
+cat(paste(rep("=", 60), collapse = ""), "\n")
+cat("MANUALLY SET VIEWING LIMITS\n")
+cat(paste(rep("=", 60), collapse = ""), "\n\n")
+
+cat("Based on your review of the default plots, enter viewing limits:\n\n")
+
+# DEFAULT SUGGESTIONS (modify these based on what you see)
+viewing_limits <- list(
+  nFeature_RNA = c(0, 10000),    # ← MODIFY based on plots
+  nCount_RNA = c(0, 60000),     # ← MODIFY based on plots
+  percent_mt = c(0, 8),        # ← MODIFY based on plots
+  percent_Ribo = c(0, 30)       # ← MODIFY based on plots
+)
+
+cat("CURRENT VIEWING LIMITS (modify in code if needed):\n")
+cat("nFeature_RNA:  0 -", viewing_limits$nFeature_RNA[2], "\n")
+cat("nCount_RNA:    0 -", viewing_limits$nCount_RNA[2], "\n")
+cat("percent.mt:    0 -", viewing_limits$percent_mt[2], "%\n")
+cat("percent.Ribo:  0 -", viewing_limits$percent_Ribo[2], "%\n\n")
+
+cat("TO MODIFY: Edit the 'viewing_limits' list above, then continue.\n")
+
+```
+
+# 9. GENERATE PLOTS WITH MANUAL VIEWING LIMITS - FIXED FORMAT
+
+```{r}
+
+cat("\n")
+cat(paste(rep("=", 60), collapse = ""), "\n")
+cat("GENERATING AFTER QC PLOTS - MANUAL VIEWING LIMITS\n")
+cat(paste(rep("=", 60), collapse = ""), "\n\n")
+
+cat("Creating plots with your manual viewing limits...\n")
+cat("nFeature_RNA: 0 -", viewing_limits$nFeature_RNA[2], "\n")
+cat("nCount_RNA:   0 -", viewing_limits$nCount_RNA[2], "\n")
+cat("percent.mt:   0 -", viewing_limits$percent_mt[2], "%\n")
+cat("percent.Ribo: 0 -", viewing_limits$percent_Ribo[2], "%\n\n")
+
+
+# ==========================================================
+# 1. Violin plots with manual limits (AFTER)
+# ==========================================================
+
+create_vln_with_limits <- function(object, features, group.by, limits_list, ncol = 2) {
+
+  vln_original <- VlnPlot(
+    object,
+    features = features,
+    group.by = group.by,
+    pt.size = 0,
+    ncol = ncol
+  )
+
+  plots <- list()
+
+  for (i in seq_along(features)) {
+
+    feat <- features[i]
+    p <- vln_original[[i]]
+
+    # Apply manual y-limits
+    if (feat %in% names(limits_list)) {
+      p <- p + coord_cartesian(ylim = limits_list[[feat]])
+    }
+
+    plots[[i]] <- p
+  }
+
+  combined <- (plots[[1]] + plots[[2]]) /
+              (plots[[3]] + plots[[4]])
+
+  return(combined)
+}
+
+# Limits list
+limits_list <- list(
+  nFeature_RNA = viewing_limits$nFeature_RNA,
+  nCount_RNA   = viewing_limits$nCount_RNA,
+  percent.mt   = viewing_limits$percent_mt,
+  percent.Ribo = viewing_limits$percent_Ribo
+)
+
+# Generate manual violin plot
+vln_plot_manual <- create_vln_with_limits(
+  sce,
+  features = c("nFeature_RNA", "nCount_RNA", "percent.mt", "percent.Ribo"),
+  group.by = "orig.ident",
+  limits_list = limits_list,
+  ncol = 2
+) +
+  plot_annotation(
+    title = "QC METRICS - AFTER VIEW (Manual limits)",
+    subtitle = paste0(
+      "nFeature ≤ ", viewing_limits$nFeature_RNA[2],
+      " | nCount ≤ ", viewing_limits$nCount_RNA[2],
+      " | MT% ≤ ", viewing_limits$percent_mt[2],
+      " | Ribo% ≤ ", viewing_limits$percent_Ribo[2]
+    )
+  )
+
+# Save manual violin plot into AFTER folder
+pdf(
+  file = file.path(OUTDIR_QC_AFTER,
+                   "03_QC_ViolinPlots_After_ManualLimits.pdf"),
+  width = 12,
+  height = 10
+)
+print(vln_plot_manual)
+dev.off()
+
+cat("✓ AFTER manual-limit violin plot saved\n")
+
+
+# ==========================================================
+# 2. Scatter plots with manual limits (AFTER)
+# ==========================================================
+
+cat("\nGenerating scatter plots with manual limits...\n")
+
+p1 <- FeatureScatter(
+  sce,
+  feature1 = "nCount_RNA",
+  feature2 = "percent.mt",
+  group.by = "orig.ident",
+  raster = FALSE
+) +
+  coord_cartesian(ylim = c(0, viewing_limits$percent_mt[2])) +
+  labs(title = "Depth vs Mitochondrial %")
+
+p2 <- FeatureScatter(
+  sce,
+  feature1 = "nCount_RNA",
+  feature2 = "nFeature_RNA",
+  group.by = "orig.ident",
+  raster = FALSE
+) +
+  coord_cartesian(ylim = c(0, viewing_limits$nFeature_RNA[2])) +
+  labs(title = "Depth vs Genes Detected")
+
+p3 <- FeatureScatter(
+  sce,
+  feature1 = "percent.mt",
+  feature2 = "nFeature_RNA",
+  group.by = "orig.ident",
+  raster = FALSE
+) +
+  coord_cartesian(
+    xlim = c(0, viewing_limits$percent_mt[2]),
+    ylim = c(0, viewing_limits$nFeature_RNA[2])
+  ) +
+  labs(title = "Mito % vs Genes")
+
+p4 <- FeatureScatter(
+  sce,
+  feature1 = "percent.Ribo",
+  feature2 = "nFeature_RNA",
+  group.by = "orig.ident",
+  raster = FALSE
+) +
+  coord_cartesian(
+    xlim = c(0, viewing_limits$percent_Ribo[2]),
+    ylim = c(0, viewing_limits$nFeature_RNA[2])
+  ) +
+  labs(title = "Ribo % vs Genes")
+
+scatter_plot_manual <- (p1 + p2) /
+                       (p3 + p4) +
+  plot_annotation(
+    title = "QC SCATTER PLOTS - AFTER VIEW (Manual limits)"
+  )
+
+# Save manual scatter plot into AFTER folder
+pdf(
+  file = file.path(OUTDIR_QC_AFTER,
+                   "04_QC_ScatterPlots_After_ManualLimits.pdf"),
+  width = 16,
+  height = 12
+)
+print(scatter_plot_manual)
+dev.off()
+
+cat("✓ AFTER manual-limit scatter plot saved\n")
+
+
+```
+# 10. Check on the plots to adjust the parameter 
+
+```{r}
+viewing_limits
+```
+# 11. SAVE VIEWING LIMITS
+
+```{r}
+
+cat("\n")
+cat(paste(rep("-", 40), collapse = ""), "\n")
+cat("SAVING VIEWING LIMITS (CSV)\n")
+cat(paste(rep("-", 40), collapse = ""), "\n")
+
+# Convert limits list into a small table
+viewing_limits_df <- data.frame(
+  Metric = names(viewing_limits),
+  Min    = sapply(viewing_limits, function(x) x[1]),
+  Max    = sapply(viewing_limits, function(x) x[2])
+)
+
+# Save into AFTER folder
+write.csv(
+  viewing_limits_df,
+  file.path(OUTDIR_QC_AFTER, "viewing_limits.csv"),
+  row.names = FALSE
+)
+
+cat("✓ Viewing limits saved as CSV in AFTER folder\n")
+
+```
+
+# 12. FINAL STEP 1 SUMMARY
+
+```{r}
+cat("\n")
+cat(paste(rep("=", 60), collapse = ""), "\n")
+cat("STEP 1 COMPLETE\n")
+cat(paste(rep("=", 60), collapse = ""), "\n")
+
+cat("\n✓ QC METRICS CALCULATED:\n")
+cat("  - percent.mt   : Mitochondrial gene percentage\n")
+cat("  - percent.Ribo : Ribosomal gene percentage\n")
+
+cat("\n✓ PLOTS GENERATED:\n")
+cat("  Folder:", step1_plot_folder, "\n")
+cat("  1. Default plots (no limits)\n")
+cat("  2. Manual limit plots (your viewing preferences)\n")
+
+cat("\n✓ YOUR VIEWING LIMITS SET:\n")
+cat("  nFeature_RNA: 0 -", viewing_limits$nFeature_RNA[2], "\n")
+cat("  nCount_RNA:   0 -", viewing_limits$nCount_RNA[2], "\n")
+cat("  percent.mt:   0 -", viewing_limits$percent_mt[2], "%\n")
+cat("  percent.Ribo: 0 -", viewing_limits$percent_Ribo[2], "%\n")
+
+cat("\n✓ READY FOR STEP 2:\n")
+cat("  - Object 'sce' has QC metrics\n")
+cat("  - Review the manual limit plots above\n")
+cat("  - In Step 2, you will set ACTUAL filtering thresholds\n\n")
+
+cat("NEXT: Examine the plots with your viewing limits,\n")
+cat("      then proceed to Step 2 to set filtering thresholds.\n")
+```
+
+# Step2. MAD-Based Outlier Removal (mt/ribo)
+
+```{r}
+library(RColorBrewer)
+library(patchwork)
+library(dplyr)
+library(tibble)
+
+```
+
+# 1. SET FILTERING THRESHOLDS (YOUR SPECIFIC VALUES)
+
+
+```{r}
+
+cat("\n")
+cat(paste(rep("=", 60), collapse = ""), "\n")
+cat("STEP 2: APPLYING FILTERING THRESHOLDS\n")
+cat(paste(rep("=", 60), collapse = ""), "\n\n")
+
+cat("Applying manual filtering with these specific thresholds:\n")
+cat("• nFeature_RNA: 500 - 8,000 genes\n")
+cat("• nCount_RNA: 1,000 - 50,000 UMIs\n")
+cat("• percent.mt: ≤ 12%\n")
+cat("• percent.Ribo: ≤ 45%\n\n")
+
+# YOUR SPECIFIC FILTERING THRESHOLDS
+manual_thresholds <- list(
+  nCount_RNA_min = 1000,      # Minimum UMI count
+  nCount_RNA_max = 60000,     # MAXIMUM UMI count = 60,000
+  nFeature_RNA_min = 500,     # Minimum genes detected
+  nFeature_RNA_max = 10000,    # MAXIMUM genes detected = 8,000
+  percent_mt_max = 8,        # MAXIMUM mitochondrial % = 12%
+  percent_ribo_max = 30       # MAXIMUM ribosomal % = 45%
+)
+
+cat("FILTER THRESHOLDS SET:\n")
+cat("nCount_RNA range:    ", manual_thresholds$nCount_RNA_min, "-", manual_thresholds$nCount_RNA_max, "\n")
+cat("nFeature_RNA range:  ", manual_thresholds$nFeature_RNA_min, "-", manual_thresholds$nFeature_RNA_max, "\n")
+cat("percent.mt max:      ", manual_thresholds$percent_mt_max, "%\n")
+cat("percent.Ribo max:    ", manual_thresholds$percent_ribo_max, "%\n\n")
+```
+
+# 2. CREATE OUTPUT FOLDER WITH DESCRIPTIVE NAME
+
+```{r}
+cat("\n")
+cat(paste(rep("-", 60), collapse = ""), "\n")
+cat("CREATING AFTER FILTERING OUTPUT FOLDER\n")
+cat(paste(rep("-", 60), collapse = ""), "\n")
+
+# ==========================================================
+# Filtering output root (inside Preprocess)
+# ==========================================================
+OUTDIR_FILTER <- file.path(OUTDIR_PREPROCESS, "03_Filtering_Output")
+
+dir.create(OUTDIR_FILTER, recursive = TRUE, showWarnings = FALSE)
+
+# ==========================================================
+# Folder name based on thresholds (AFTER QC)
+# ==========================================================
+timestamp <- format(Sys.time(), "%Y%m%d_%H%M")
+
+folder_name <- sprintf(
+  "AfterFilter_nCount_%d-%d_nFeature_%d-%d_mtMax%d_riboMax%d_%s",
+  manual_thresholds$nCount_RNA_min,
+  manual_thresholds$nCount_RNA_max,
+  manual_thresholds$nFeature_RNA_min,
+  manual_thresholds$nFeature_RNA_max,
+  manual_thresholds$percent_mt_max,
+  manual_thresholds$percent_ribo_max,
+  timestamp
+)
+
+# Full path
+OUTDIR_FILTER_RUN <- file.path(OUTDIR_FILTER, folder_name)
+
+# Create folder
+if (!dir.exists(OUTDIR_FILTER_RUN)) {
+  dir.create(OUTDIR_FILTER_RUN, recursive = TRUE)
+}
+
+cat("✓ Filtering output folder created:\n")
+cat("  ", OUTDIR_FILTER_RUN, "\n\n")
+
+```
+# 3. APPLY FILTERING
+
+Typical ranges in scRNA-seq QC:
+Cells removed	Interpretation
+< 5%	Very clean dataset, rare
+5–20%	Most common (normal QC) ✅
+20–40%	Still acceptable if tissue is messy
+> 40%	Thresholds may be too strict or sample low quality
+
+```{r}
+
+cat("\n")
+cat(paste(rep("-", 60), collapse = ""), "\n")
+cat("APPLYING FILTERING\n")
+cat(paste(rep("-", 60), collapse = ""), "\n")
+
+cells_before <- ncol(sce)
+
+cat("Initial cell count: ", format(cells_before, big.mark = ","), "cells\n")
+cat("Applying filtering criteria...\n")
+
+# Apply filtering
+cells_filtered <- sce@meta.data %>%
+  rownames_to_column(var = "cell_id") %>%
+  filter(
+    nCount_RNA >= manual_thresholds$nCount_RNA_min &
+      nCount_RNA <= manual_thresholds$nCount_RNA_max,
+    nFeature_RNA >= manual_thresholds$nFeature_RNA_min &
+      nFeature_RNA <= manual_thresholds$nFeature_RNA_max,
+    percent.mt <= manual_thresholds$percent_mt_max,
+    percent.Ribo <= manual_thresholds$percent_ribo_max
+  ) %>%
+  pull(cell_id)
+
+sce_filtered <- subset(sce, cells = cells_filtered)
+cells_after <- ncol(sce_filtered)
+cells_removed <- cells_before - cells_after
+removal_percentage <- round(100 * cells_removed / cells_before, 1)
+
+cat("\nFILTERING RESULTS:\n")
+cat("Before filtering: ", format(cells_before, big.mark = ","), "cells\n")
+cat("After filtering:  ", format(cells_after, big.mark = ","), "cells\n")
+cat("Cells removed:    ", format(cells_removed, big.mark = ","),
+    "cells (", removal_percentage, "%)\n")
+
+```
+
+# 4. SAVE FILTERING SUMMARY AND PARAMETERS
+
+03_Filtering_Output/
+└── AfterFilter_.../
+    ├── Seurat_Object/
+    │   └── sce_tissue_filtered.rds
+    └── Filtering_Summary/
+        ├── filtering_parameters.txt
+        └── filtering_summary.csv
+
+```{r}
+cat("\n")
+cat(paste(rep("-", 60), collapse = ""), "\n")
+cat("SAVING FILTERING SUMMARY + FILTERED OBJECT\n")
+cat(paste(rep("-", 60), collapse = ""), "\n")
+
+
+# ==========================================================
+# 1. Create informative subfolders
+# ==========================================================
+
+OUTDIR_OBJECTS <- file.path(OUTDIR_FILTER_RUN, "Seurat_Object")
+OUTDIR_SUMMARY <- file.path(OUTDIR_FILTER_RUN, "Filtering_Summary")
+
+dir.create(OUTDIR_OBJECTS, recursive = TRUE, showWarnings = FALSE)
+dir.create(OUTDIR_SUMMARY, recursive = TRUE, showWarnings = FALSE)
+
+cat("✓ Subfolders created:\n")
+cat("  Objects:", OUTDIR_OBJECTS, "\n")
+cat("  Summary:", OUTDIR_SUMMARY, "\n\n")
+
+
+# ==========================================================
+# 2. Save filtering parameters (TXT)
+# ==========================================================
+
+thresholds_file <- file.path(OUTDIR_SUMMARY, "filtering_parameters.txt")
+
+writeLines(c(
+  "Filtering Parameters (Manual QC Thresholds)",
+  paste("Generated:", Sys.time()),
+  "",
+  "FILTER THRESHOLDS APPLIED:",
+  paste("  nCount_RNA range:   ", manual_thresholds$nCount_RNA_min,
+        "-", manual_thresholds$nCount_RNA_max),
+  paste("  nFeature_RNA range: ", manual_thresholds$nFeature_RNA_min,
+        "-", manual_thresholds$nFeature_RNA_max),
+  paste("  percent.mt max:     ", manual_thresholds$percent_mt_max, "%"),
+  paste("  percent.Ribo max:   ", manual_thresholds$percent_ribo_max, "%"),
+  "",
+  "FILTERING RESULTS:",
+  paste("  Before filtering:", format(cells_before, big.mark=","), "cells"),
+  paste("  After filtering: ", format(cells_after, big.mark=","), "cells"),
+  paste("  Cells removed:   ", format(cells_removed, big.mark=","),
+        "cells (", removal_percentage, "%)", sep=""),
+  "",
+  "OUTPUT FILES:",
+  "  - AFTER QC violin plot",
+  "  - AFTER QC scatter plot",
+  "  - filtering_parameters.txt",
+  "",
+  "NEXT STEP: Use sce_filtered for downstream analysis."
+), thresholds_file)
+
+cat("✓ Filtering parameters saved:\n")
+cat("  ", thresholds_file, "\n\n")
+
+
+# ==========================================================
+# 3. Save filtering summary table (CSV)
+# ==========================================================
+
+summary_df <- data.frame(
+  Metric = c("Cells_before", "Cells_after", "Cells_removed", "Removal_percent",
+             "nCount_min", "nCount_max",
+             "nFeature_min", "nFeature_max",
+             "percent_mt_max", "percent_Ribo_max"),
+  Value = c(cells_before, cells_after, cells_removed, removal_percentage,
+            manual_thresholds$nCount_RNA_min,
+            manual_thresholds$nCount_RNA_max,
+            manual_thresholds$nFeature_RNA_min,
+            manual_thresholds$nFeature_RNA_max,
+            manual_thresholds$percent_mt_max,
+            manual_thresholds$percent_ribo_max)
+)
+
+summary_csv <- file.path(OUTDIR_SUMMARY, "filtering_summary.csv")
+
+write.csv(summary_df, summary_csv, row.names = FALSE)
+
+cat("✓ Filtering summary saved as CSV:\n")
+cat("  ", summary_csv, "\n\n")
+
+
+# ==========================================================
+# 4. Save filtered Seurat object (RDS)
+# ==========================================================
+
+filtered_rds <- file.path(OUTDIR_OBJECTS, "sce_tissue_filtered.rds")
+
+saveRDS(sce_filtered, filtered_rds)
+
+cat("✓ Filtered Seurat object saved:\n")
+cat("  ", filtered_rds, "\n\n")
+
+```
+
+# Step3. Batch Effect Removal (Harmony Integration)
+
+```{r}
+cat("\n")
+cat(paste(rep("=", 60), collapse = ""), "\n")
+cat("STEP 3: BATCH EFFECT REMOVAL WITH HARMONY\n")
+cat(paste(rep("=", 60), collapse = ""), "\n\n")
+
+# Load required libraries
+library(Seurat)
+library(harmony)
+library(clustree)
+library(patchwork)
+library(RColorBrewer)
+
+```
+
+# 1. SETUP AND CREATE OUTPUT FOLDER
+
+```{r}
+cat("1. Setting up Harmony integration analysis...\n")
+
+# ==========================================================
+# Use filtered object from Step 2
+# ==========================================================
+sce <- sce_filtered
+
+cat("   ✓ Filtered object loaded\n")
+cat("   Cells in filtered dataset:", format(ncol(sce), big.mark=","), "\n\n")
+
+
+# ==========================================================
+# Create Harmony integration output folder
+# ==========================================================
+timestamp <- format(Sys.time(), "%Y%m%d_%H%M")
+
+OUTDIR_HARMONY <- file.path(
+  OUTDIR_PREPROCESS,
+  "04_Harmony_Integration"
+)
+
+dir.create(OUTDIR_HARMONY,
+           recursive = TRUE,
+           showWarnings = FALSE)
+
+# Run-specific subfolder
+folder_name <- sprintf("Harmony_Run_%s", timestamp)
+
+OUTDIR_HARMONY_RUN <- file.path(OUTDIR_HARMONY, folder_name)
+
+dir.create(OUTDIR_HARMONY_RUN,
+           recursive = TRUE,
+           showWarnings = FALSE)
+
+cat("   ✓ Harmony output folder created:\n")
+cat("     ", OUTDIR_HARMONY_RUN, "\n\n")
+
+```
+
+# 2. NORMALIZATION AND VARIABLE FEATURES
+
+```{r}
+
+cat("\n2. Data preprocessing...\n")
+
+# ==========================================================
+# Normalize data
+# ==========================================================
+cat("   Normalizing data...\n")
+
+sce <- NormalizeData(
+  sce,
+  normalization.method = "LogNormalize",
+  scale.factor = 10000
+)
+
+cat("   ✓ Normalization complete\n")
+
+
+# ==========================================================
+# Find highly variable genes (HVGs)
+# ==========================================================
+cat("   Finding variable features...\n")
+
+sce <- FindVariableFeatures(
+  sce,
+  selection.method = "vst",
+  nfeatures = 2000
+)
+
+cat("   ✓ Variable features identified\n")
+
+
+# ==========================================================
+# Plot variable features
+# ==========================================================
+cat("   Saving HVG plot...\n")
+
+plot_variable <- VariableFeaturePlot(sce)
+
+plot_variable_labeled <- LabelPoints(
+  plot   = plot_variable,
+  points = head(VariableFeatures(sce), 10),
+  repel  = TRUE,
+  size   = 2.5
+)
+
+pdf(
+  file = file.path(OUTDIR_HARMONY_RUN,
+                   "01_HVG_VariableFeatures_Top10.pdf"),
+  width = 7,
+  height = 7
+)
+print(plot_variable_labeled)
+dev.off()
+
+cat("   ✓ HVG plot saved:\n")
+cat("     ", file.path(OUTDIR_HARMONY_RUN,
+                       "01_HVG_VariableFeatures_Top10.pdf"), "\n\n")
+
+```
+
+# 3. SCALING AND PCA
+
+```{r}
+
+cat("\n3. Scaling and PCA...\n")
+
+# ==========================================================
+# Scale data
+# ==========================================================
+cat("   Scaling data...\n")
+
+sce <- ScaleData(
+  sce,
+  verbose = FALSE
+)
+
+cat("   ✓ Scaling complete\n")
+
+
+# ==========================================================
+# Run PCA
+# ==========================================================
+cat("   Running PCA...\n")
+
+sce <- RunPCA(
+  sce,
+  verbose = FALSE
+)
+
+cat("   ✓ PCA complete\n")
+
+
+# ==========================================================
+# PCA plot (Before Harmony integration)
+# ==========================================================
+cat("   Saving PCA plot (before integration)...\n")
+
+pca_before <- DimPlot(
+  sce,
+  reduction = "pca",
+  group.by = "orig.ident"
+) +
+  ggtitle("PCA - Before Harmony Integration")
+
+pdf(
+  file = file.path(OUTDIR_HARMONY_RUN,
+                   "02_PCA_Before_HarmonyIntegration.pdf"),
+  width = 8,
+  height = 6
+)
+print(pca_before)
+dev.off()
+
+cat("   ✓ PCA plot saved\n")
+
+
+# ==========================================================
+# Elbow plot (Choosing number of PCs)
+# ==========================================================
+cat("   Saving elbow plot...\n")
+
+elbow_plot <- ElbowPlot(
+  sce,
+  ndims = 50
+)
+
+pdf(
+  file = file.path(OUTDIR_HARMONY_RUN,
+                   "03_ElbowPlot_PCA_Dimensions.pdf"),
+  width = 7,
+  height = 6
+)
+print(elbow_plot)
+dev.off()
+
+cat("   ✓ Elbow plot saved\n\n")
+
+```
+
+# 4. DIMENSIONALITY SELECTION
+
+```{r}
+
+cat("\n4. Determining optimal PCA dimensions...\n")
+
+# ==========================================================
+# Choose number of PCs based on elbow plot
+# ==========================================================
+pc.nums <- 20
+cat("   ✓ Using", pc.nums, "PCs for downstream analysis\n\n")
+
+
+# ==========================================================
+# OPTIONAL: JackStraw analysis (NOT recommended for large data)
+# ==========================================================
+run_jackstraw <- FALSE   # change to TRUE only if needed
+
+if (run_jackstraw) {
+
+  cat("   Performing JackStraw analysis (this may take a long time)...\n")
+
+  sce <- JackStraw(
+    sce,
+    num.replicate = 100,
+    dims = pc.nums
+  )
+
+  sce <- ScoreJackStraw(
+    sce,
+    dims = 1:pc.nums
+  )
+
+  jackstraw_plot <- JackStrawPlot(
+    sce,
+    dims = 1:pc.nums
+  )
+
+  pdf(
+    file = file.path(OUTDIR_HARMONY_RUN,
+                     "04_JackStrawPlot_PCA_Significance.pdf"),
+    width = 7,
+    height = 6
+  )
+  print(jackstraw_plot)
+  dev.off()
+
+  cat("   ✓ JackStraw plot saved\n\n")
+
+} else {
+
+  cat("   Skipping JackStraw (recommended).\n")
+  cat("   ElbowPlot is sufficient for PC selection.\n\n")
+}
+
+```
+
+# 5. HARMONY INTEGRATION
+
+```{r}
+
+cat("\n5. Harmony integration...\n")
+
+cat("   Running Harmony to remove batch effects...\n")
+start_time <- Sys.time()
+
+sce <- RunHarmony(
+  sce,
+  group.by.vars = "orig.ident",
+  dims.use = 1:pc.nums
+)
+
+end_time <- Sys.time()
+
+cat("   ✓ Harmony completed in",
+    round(difftime(end_time, start_time, units = "secs"), 1),
+    "seconds\n\n")
+
+
+# ==========================================================
+# Harmony embedding plot (After integration)
+# ==========================================================
+cat("   Saving Harmony integration plot...\n")
+
+harmony_plot <- DimPlot(
+  sce,
+  reduction = "harmony",
+  group.by = "orig.ident"
+) +
+  ggtitle("Harmony Embedding - After Batch Correction")
+
+pdf(
+  file = file.path(OUTDIR_HARMONY_RUN,
+                   "05_HarmonyEmbedding_AfterIntegration.pdf"),
+  width = 8,
+  height = 6
+)
+print(harmony_plot)
+dev.off()
+
+cat("   ✓ Harmony plot saved\n\n")
+
+```
+
+# 6. CLUSTERING ANALYSIS
+
+```{r}
+
+cat("\n6. Clustering analysis...\n")
+
+# ==========================================================
+# Find neighbors using Harmony reduction
+# ==========================================================
+cat("   Finding nearest neighbors (Harmony)...\n")
+
+sce <- FindNeighbors(
+  sce,
+  reduction = "harmony",
+  dims = 1:pc.nums
+)
+
+cat("   ✓ Neighbors computed\n\n")
+
+
+# ==========================================================
+# Test multiple clustering resolutions
+# ==========================================================
+cat("   Testing multiple clustering resolutions...\n")
+
+sce <- FindClusters(
+  sce,
+  resolution = seq(0.1, 1.0, 0.1)
+)
+
+cat("   ✓ Clustering complete (multiple resolutions stored)\n\n")
+
+
+# ==========================================================
+# Clustree plot for resolution selection
+# ==========================================================
+cat("   Generating clustree plot...\n")
+
+library(clustree)
+
+clustree_plot <- clustree(
+  sce@meta.data,
+  prefix = "RNA_snn_res."
+)
+
+pdf(
+  file = file.path(OUTDIR_HARMONY_RUN,
+                   "06_ClustreePlot_ResolutionSelection.pdf"),
+  width = 12,
+  height = 10
+)
+print(clustree_plot)
+dev.off()
+
+cat("   ✓ Clustree plot saved\n\n")
+
+```
+
+# 7. SELECT FINAL CLUSTERING RESOLUTION
+
+```{r}
+# ============================================================#
+# 7. SELECTING FINAL CLUSTERING RESOLUTION
+# ============================================================#
+
+cat("\n7. Selecting final clustering resolution...\n")
+
+# ==========================================================
+# Choose final resolution (based on clustree)
+# ==========================================================
+final_resolution <- 0.4
+cat("   Applying final resolution:", final_resolution, "\n\n")
+
+sce <- FindClusters(
+  sce,
+  resolution = final_resolution
+)
+
+cat("   ✓ Final clustering applied\n\n")
+
+
+# ==========================================================
+# Cluster size summary
+# ==========================================================
+cluster_counts <- table(Idents(sce))
+
+cat("   Cluster sizes (resolution =", final_resolution, "):\n")
+
+for (cl in names(cluster_counts)) {
+  cat(sprintf("     Cluster %-3s : %6d cells\n",
+              cl,
+              cluster_counts[[cl]]))
+}
+
+
+# ==========================================================
+# Save cluster size table (CSV)
+# ==========================================================
+cluster_df <- data.frame(
+  Cluster = names(cluster_counts),
+  Cells   = as.numeric(cluster_counts)
+)
+
+write.csv(
+  cluster_df,
+  file.path(OUTDIR_HARMONY_RUN,
+            paste0("07_ClusterSizes_Resolution_", final_resolution, ".csv")),
+  row.names = FALSE
+)
+
+cat("\n   ✓ Cluster size table saved\n\n")
+
+```
+
+# 8. DIMENSIONAL REDUCTION VISUALIZATION
+
+```{r}
+# ============================================================#
+# 8. DIMENSIONAL REDUCTION VISUALIZATION
+# ============================================================#
+
+cat("\n8. Dimensional reduction visualization...\n")
+
+# ==========================================================
+# PCs used for visualization
+# ==========================================================
+vis_pc_nums <- 20
+cat("   Using", vis_pc_nums, "PCs for UMAP/tSNE visualization\n\n")
+
+
+# ==========================================================
+# Run t-SNE (Harmony space)
+# ==========================================================
+cat("   Running t-SNE...\n")
+
+sce <- RunTSNE(
+  sce,
+  reduction = "harmony",
+  dims = 1:vis_pc_nums
+)
+
+cat("   ✓ t-SNE complete\n\n")
+
+
+# ==========================================================
+# Run UMAP (Harmony space)
+# ==========================================================
+cat("   Running UMAP...\n")
+
+sce <- RunUMAP(
+  sce,
+  reduction = "harmony",
+  dims = 1:vis_pc_nums
+)
+
+cat("   ✓ UMAP complete\n\n")
+
+
+# ==========================================================
+# UMAP plots
+# ==========================================================
+cat("   Saving UMAP plots...\n")
+
+umap_sample <- DimPlot(
+  sce,
+  reduction = "umap",
+  group.by = "orig.ident"
+) +
+  ggtitle("UMAP (Harmony) - Colored by Sample")
+
+umap_cluster <- DimPlot(
+  sce,
+  reduction = "umap",
+  label = TRUE
+) +
+  ggtitle(paste0("UMAP (Harmony) - Clusters (res=", final_resolution, ")"))
+
+umap_combined <- umap_sample | umap_cluster
+
+pdf(
+  file = file.path(OUTDIR_HARMONY_RUN,
+                   "08_UMAP_Harmony_Sample_and_Cluster.pdf"),
+  width = 12,
+  height = 6
+)
+print(umap_combined)
+dev.off()
+
+cat("   ✓ UMAP plot saved\n\n")
+
+
+# ==========================================================
+# t-SNE plots
+# ==========================================================
+cat("   Saving t-SNE plots...\n")
+
+tsne_sample <- DimPlot(
+  sce,
+  reduction = "tsne",
+  group.by = "orig.ident"
+) +
+  ggtitle("t-SNE (Harmony) - Colored by Sample")
+
+tsne_cluster <- DimPlot(
+  sce,
+  reduction = "tsne",
+  label = TRUE
+) +
+  ggtitle(paste0("t-SNE (Harmony) - Clusters (res=", final_resolution, ")"))
+
+tsne_combined <- tsne_sample | tsne_cluster
+
+pdf(
+  file = file.path(OUTDIR_HARMONY_RUN,
+                   "09_tSNE_Harmony_Sample_and_Cluster.pdf"),
+  width = 12,
+  height = 6
+)
+print(tsne_combined)
+dev.off()
+
+cat("   ✓ t-SNE plot saved\n\n")
+
+```
+
+# 9. QC METRICS BY CLUSTER
+
+```{r}
+# ============================================================#
+# 9. QC METRICS BY CLUSTER
+# ============================================================#
+
+cat("\n9. QC metrics by cluster...\n")
+
+cat("   Generating QC violin plots grouped by clusters...\n")
+
+vln_cluster <- VlnPlot(
+  sce,
+  features = c("nFeature_RNA", "nCount_RNA",
+               "percent.mt", "percent.Ribo"),
+  group.by = "seurat_clusters",
+  pt.size = 0,
+  ncol = 2
+) +
+  plot_annotation(
+    title = paste0("QC Metrics by Seurat Clusters (res=", final_resolution, ")"),
+    subtitle = paste("Total cells:", format(ncol(sce), big.mark = ","))
+  ) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+
+
+pdf(
+  file = file.path(OUTDIR_HARMONY_RUN,
+                   "10_QC_ViolinPlots_ByCluster.pdf"),
+  width = 12,
+  height = 10
+)
+print(vln_cluster)
+dev.off()
+
+cat("   ✓ QC violin plots by cluster saved\n\n")
+
+```
+
+# 10. SAVE RESULTS
+
+```{r}
+# ============================================================#
+# 10. SAVING RESULTS
+# ============================================================#
+
+cat("\n10. Saving Harmony integration results...\n")
+
+
+# ==========================================================
+# Create subfolders for clean organization
+# ==========================================================
+OUTDIR_OBJECTS <- file.path(OUTDIR_HARMONY_RUN, "Seurat_Object")
+OUTDIR_META    <- file.path(OUTDIR_HARMONY_RUN, "Cluster_Metadata")
+
+dir.create(OUTDIR_OBJECTS, recursive = TRUE, showWarnings = FALSE)
+dir.create(OUTDIR_META,    recursive = TRUE, showWarnings = FALSE)
+
+cat("   ✓ Subfolders created:\n")
+cat("     Objects:", OUTDIR_OBJECTS, "\n")
+cat("     Metadata:", OUTDIR_META, "\n\n")
+
+
+# ==========================================================
+# Save integrated Seurat object
+# ==========================================================
+integrated_rds <- file.path(OUTDIR_OBJECTS,
+                           "sce_tissue_harmony_integrated.rds")
+
+saveRDS(sce, integrated_rds)
+
+cat("   ✓ Integrated Seurat object saved:\n")
+cat("     ", integrated_rds, "\n\n")
+
+
+# ==========================================================
+# Save cluster assignment table (CSV)
+# ==========================================================
+cluster_info <- data.frame(
+  Cell          = colnames(sce),
+  Cluster       = Idents(sce),
+  Sample        = sce$orig.ident,
+  nFeature_RNA  = sce$nFeature_RNA,
+  nCount_RNA    = sce$nCount_RNA,
+  percent_mt    = sce$percent.mt,
+  percent_Ribo  = sce$percent.Ribo
+)
+
+cluster_csv <- file.path(OUTDIR_META,
+                         "cluster_assignment_harmony.csv")
+
+write.csv(
+  cluster_info,
+  cluster_csv,
+  row.names = FALSE
+)
+
+cat("   ✓ Cluster assignment table saved:\n")
+cat("     ", cluster_csv, "\n\n")
+
+```
+
+# 11. FINAL SUMMARY
+
+```{r}
+
+cat("\n")
+cat(paste(rep("=", 70), collapse = ""), "\n")
+cat("STEP COMPLETE: HARMONY INTEGRATION (TISSUE scRNA)\n")
+cat(paste(rep("=", 70), collapse = ""), "\n")
+
+cat("\nSUMMARY:\n")
+cat("Output folder:      ", OUTDIR_HARMONY_RUN, "\n")
+cat("Total cells used:   ", format(ncol(sce), big.mark=","), "\n")
+cat("PCA dimensions:     ", pc.nums, "\n")
+cat("Final resolution:   ", final_resolution, "\n")
+cat("Clusters found:     ", length(unique(Idents(sce))), "\n\n")
+
+
+cat("KEY OUTPUT FILES GENERATED:\n")
+cat("  01_HVG_VariableFeatures_Top10.pdf\n")
+cat("  02_PCA_Before_HarmonyIntegration.pdf\n")
+cat("  03_ElbowPlot_PCA_Dimensions.pdf\n")
+cat("  05_HarmonyEmbedding_AfterIntegration.pdf\n")
+cat("  06_ClustreePlot_ResolutionSelection.pdf\n")
+cat("  08_UMAP_Harmony_Sample_and_Cluster.pdf\n")
+cat("  09_tSNE_Harmony_Sample_and_Cluster.pdf\n")
+cat("  10_QC_ViolinPlots_ByCluster.pdf\n\n")
+
+cat("SAVED OBJECTS:\n")
+cat("  Seurat_Object/sce_tissue_harmony_integrated.rds\n")
+cat("  Cluster_Metadata/cluster_assignment_harmony.csv\n\n")
+
+
+cat("✓ Harmony integration finished successfully\n")
+cat("✓ Batch effects reduced across tissue samples\n")
+cat("✓ Clustering + UMAP visualization completed\n")
+cat("✓ Results saved in organized subfolders\n\n")
+
+
+cat("NEXT STEPS:\n")
+cat("1. Inspect UMAP integration quality (NR vs R, sample mixing)\n")
+cat("2. Choose final clustering resolution if needed\n")
+cat("3. Identify marker genes (FindAllMarkers)\n")
+cat("4. Perform cell type annotation\n")
+cat("5. Proceed to downstream differential expression analysis\n\n")
+
+
+```
+
+# Step4 Doublet Detection and Removal
+
+## 
+```{r}
+pc.nums = 20 
+```
+
+##  Load Seurat object
+
+```{r}
+sce.filtered <- readRDS(file ="/mnt/home/lixuehan/Sce_Project/GJ24141_wang/01_Preprocess/04_Harmony_Integration/Harmony_Run_20260129_1417/Seurat_Object/sce_tissue_harmony_integrated.rds")
+```
+
+```{r}
+sce.filtered
+```
+```{r}
+sce <- sce.filtered
+```
+
+
+```{r}
+
+
+cat("\n")
+cat(paste(rep("=", 60), collapse = ""), "\n")
+cat("STEP 4: DOUBLET DETECTION AND REMOVAL\n")
+cat(paste(rep("=", 60), collapse = ""), "\n\n")
+
+# Load required libraries
+library(DoubletFinder)
+library(tidyverse)
+library(dplyr)
+library(tibble)
+library(patchwork)
+
+```
+
+# 1. SETUP AND CREATE OUTPUT FOLDER
+
+```{r}
+# ============================================================#
+# STEP: DOUBLEt DETECTION SETUP
+# ============================================================#
+
+cat("1. Setting up doublet detection...\n")
+
+# ==========================================================
+# Use Harmony-integrated object from previous step
+# ==========================================================
+cat("   Using Harmony-integrated Seurat object...\n")
+cat("   Cells in dataset:", format(ncol(sce), big.mark=","), "\n\n")
+```
+
+
+```{r}
+# ==========================================================
+# Create Doublet Removal output folder
+# ==========================================================
+timestamp <- format(Sys.time(), "%Y%m%d_%H%M")
+
+
+OUTDIR_DOUBLET <- file.path(
+  OUTDIR_PREPROCESS,
+  "05_Doublet_Removal"
+)
+
+dir.create(OUTDIR_DOUBLET,
+           recursive = TRUE,
+           showWarnings = FALSE)
+
+# Run-specific subfolder
+folder_name <- sprintf("Doublet_Run_%s", timestamp)
+
+OUTDIR_DOUBLET_RUN <- file.path(OUTDIR_DOUBLET, folder_name)
+
+dir.create(OUTDIR_DOUBLET_RUN,
+           recursive = TRUE,
+           showWarnings = FALSE)
+
+cat("   ✓ Doublet output folder created:\n")
+cat("     ", OUTDIR_DOUBLET_RUN, "\n\n")
+
+```
+
+# 3. DOUBLETFINDER SETUP AND PARAMETER ESTIMATION
+
+```{r}
+# ============================================================#
+# 3. DOUBLETFINDER PARAMETER ESTIMATION
+# ============================================================#
+
+cat("\n3. DoubletFinder parameter estimation...\n")
+
+# ------------------------------------------------------------
+# Dataset size
+# ------------------------------------------------------------
+total_cells <- ncol(sce)
+cat("   Total recovered cells:", format(total_cells, big.mark=","), "\n")
+
+
+# ------------------------------------------------------------
+# Multiplet rate estimation (10x guideline)
+# Rule of thumb: ~0.8% per 1,000 recovered cells
+# ------------------------------------------------------------
+cat("   Estimating expected doublet rate (10x guideline)...\n")
+
+multiplet_rate <- (total_cells / 1000) * 0.008
+
+# Cap the rate at a reasonable maximum (~10%)
+multiplet_rate <- min(multiplet_rate, 0.10)
+
+cat("   Estimated multiplet rate:", round(multiplet_rate * 100, 2), "%\n")
+
+
+# ------------------------------------------------------------
+# Expected number of doublets
+# ------------------------------------------------------------
+nExp_poi <- round(total_cells * multiplet_rate)
+
+cat("   Expected number of doublets (nExp):", nExp_poi, "\n\n")
+
+```
+
+# 4. PREPARE OBJECT FOR DOUBLETFINDER
+
+```{r}
+# ============================================================#
+# 4. PREPARING OBJECT FOR DOUBLETFINDER
+# ============================================================#
+
+cat("\n4. Preparing object for DoubletFinder...\n")
+
+cat("   Using Harmony-integrated object from Step 3\n")
+cat("   No need to rerun normalization, HVGs, or clustering\n\n")
+
+
+# ------------------------------------------------------------
+# Check PCA reduction (required for DoubletFinder)
+# ------------------------------------------------------------
+if (!"pca" %in% names(sce@reductions)) {
+
+  cat("   WARNING: PCA reduction not found.\n")
+  cat("   Running PCA now...\n")
+
+  sce <- RunPCA(
+    sce,
+    npcs = pc.nums,
+    verbose = FALSE
+  )
+
+  cat("   ✓ PCA computed successfully\n\n")
+
+} else {
+
+  cat("   ✓ PCA reduction already exists\n\n")
+}
+
+
+# ------------------------------------------------------------
+# Check Harmony reduction (recommended)
+# ------------------------------------------------------------
+if (!"harmony" %in% names(sce@reductions)) {
+
+  cat("   WARNING: Harmony reduction not found.\n")
+  cat("   DoubletFinder will fall back to PCA space.\n\n")
+
+} else {
+
+  cat("   ✓ Harmony reduction found (recommended)\n\n")
+}
+
+
+# ------------------------------------------------------------
+# UMAP is NOT required for DoubletFinder
+# ------------------------------------------------------------
+cat("   Note: UMAP is not required for doublet detection\n\n")
+
+
+# ------------------------------------------------------------
+# Create a copy for DoubletFinder (safe workflow)
+# ------------------------------------------------------------
+cat("   Creating a copy for DoubletFinder classification...\n")
+
+sce_doublet <- sce
+
+cat("   ✓ Object copy created: sce_doublet\n\n")
+
+```
+
+# 5. PARAMETER SWEEP AND OPTIMAL PK IDENTIFICATION
+
+```{r}
+# ============================================================#
+# 5. FINDING OPTIMAL DOUBLETFINDER PARAMETERS
+# ============================================================#
+
+cat("\n5. Finding optimal DoubletFinder parameters...\n")
+
+# ------------------------------------------------------------
+# DoubletFinder does NOT require JoinLayers() for your Seurat object
+# ------------------------------------------------------------
+cat("   Performing parameter sweep (pK optimization)...\n")
+
+sweep_list <- paramSweep(
+  sce_doublet,
+  PCs = 1:pc.nums,
+  sct = FALSE
+)
+
+sweep_stats <- summarizeSweep(sweep_list)
+
+bcmvn <- find.pK(sweep_stats)
+
+
+# ------------------------------------------------------------
+# Select optimal pK (max BCmetric)
+# ------------------------------------------------------------
+optimal.pk <- bcmvn %>%
+  dplyr::filter(BCmetric == max(BCmetric)) %>%
+  dplyr::pull(pK)
+
+optimal.pk <- as.numeric(as.character(optimal.pk))
+
+cat("   ✓ Optimal pK value:", optimal.pk, "\n\n")
+
+
+# ------------------------------------------------------------
+# Homotypic doublet adjustment
+# ------------------------------------------------------------
+cat("   Calculating homotypic doublet proportion...\n")
+
+annotations <- sce_doublet@meta.data$seurat_clusters
+
+homotypic.prop <- modelHomotypic(annotations)
+
+cat("   ✓ Homotypic proportion:", round(homotypic.prop, 3), "\n\n")
+
+
+# ------------------------------------------------------------
+# Expected doublets (from Step 3)
+# ------------------------------------------------------------
+cat("   Expected doublets (Poisson estimate):", nExp_poi, "\n")
+
+nExp_poi.adj <- round(nExp_poi * (1 - homotypic.prop))
+
+cat("   Adjusted expected doublets:", nExp_poi.adj, "\n\n")
+
+```
+```{r}
+nExp_poi.adj
+
+```
+
+# 6. RUN DOUBLETFINDER WITH EXISTING PARAMETERS
+
+```{r}
+cat("\n6. Running DoubletFinder...\n")
+
+sce_doublet <- doubletFinder(
+  seu = sce_doublet,
+  PCs = 1:pc.nums,
+  pN = 0.25,
+  pK = optimal.pk,
+  nExp = nExp_poi.adj
+)
+
+
+cat("   ✓ DoubletFinder classification complete\n\n")
+```
+
+
+```{r}
+# ------------------------------------------------------------
+# Rename classification column for clarity
+# ------------------------------------------------------------
+df_col <- grep("DF.classifications", colnames(sce_doublet@meta.data), value = TRUE)
+
+colnames(sce_doublet@meta.data)[colnames(sce_doublet@meta.data) == df_col] <- "doublet_status"
+
+cat("   ✓ Metadata column renamed to: doublet_status\n\n")
+
+
+# ------------------------------------------------------------
+# Quick summary of singlets vs doublets
+# ------------------------------------------------------------
+cat("   Doublet status summary:\n")
+print(table(sce_doublet$doublet_status))
+
+cat("\n")
+
+
+```
+
+# 7. ADD DOUBLET RESULTS TO ORIGINAL OBJECT
+
+```{r}
+
+# ============================================================#
+# 7. DOUBLEt METADATA SUMMARY
+# ============================================================#
+
+cat("\n7. Doublet detection summary...\n")
+
+# DoubletFinder results are already stored in sce_doublet
+cat("   Metadata column: doublet_status\n\n")
+
+doublet_stats <- table(sce_doublet$doublet_status)
+
+cat("   Doublet detection results:\n")
+for (i in seq_along(doublet_stats)) {
+  cat(sprintf("     %-10s: %6d cells (%.2f%%)\n",
+              names(doublet_stats)[i],
+              doublet_stats[i],
+              100 * doublet_stats[i] / sum(doublet_stats)))
+}
+
+cat("\n")
+
+
+```
+
+# 8. VISUALIZE DOUBLET RESULTS
+
+```{r}
+cluster_resolution <- 0.3 
+```
+
+
+```{r}
+# Define the output directory for doublet removal
+OUTDIR_DOUBLET <- file.path(OUTDIR_PREPROCESS, "05_Doublet_Removal")
+
+# Create the folder if it doesn't exist
+if (!dir.exists(OUTDIR_DOUBLET)) {
+  dir.create(OUTDIR_DOUBLET, recursive = TRUE)
+  cat("Created folder:", OUTDIR_DOUBLET, "\n")
+} else {
+  cat("Folder already exists:", OUTDIR_DOUBLET, "\n")
+}
+
+# ===============================
+# 1. Violin QC comparison
+# ===============================
+cat("   Creating QC violin plots (Singlet vs Doublet)...\n")
+
+doublet_vln_plot <- VlnPlot(
+  sce_doublet,
+  split.by = "doublet_status",  # Make sure this matches your metadata column name
+  features = c("nFeature_RNA", "nCount_RNA", "percent.mt", "percent.Ribo"),
+  ncol = 2,
+  pt.size = 0
+) +
+  plot_annotation(
+    title = "QC Metrics: Singlets vs Doublets",
+    subtitle = paste0(
+      "Expected doublets: ", nExp_poi.adj,
+      " | Detected doublet rate: ",
+      round(100 * doublet_stats["Doublet"] / sum(doublet_stats), 2), "%"
+    )
+  ) +
+  theme(legend.position = "right")
+
+# Save violin plot
+pdf(file.path(OUTDIR_DOUBLET, "01_Doublet_QC_ViolinPlots.pdf"), width = 12, height = 8)
+print(doublet_vln_plot)
+dev.off()
+
+cat("   ✓ Saved: 01_Doublet_QC_ViolinPlots.pdf\n")
+
+# ===============================
+# 2. UMAP Doublet Visualization
+# ===============================
+cat("   Creating UMAP plot (DoubletFinder classification)...\n")
+
+umap_doublet <- DimPlot(
+  sce_doublet,
+  reduction = "umap",
+  group.by = "doublet_status"  # Make sure this matches your metadata column name
+) +
+  ggtitle("UMAP: Singlets vs Doublets") +
+  labs(subtitle = paste("PCs:", pc.nums, "| Resolution:", cluster_resolution))
+
+# Save UMAP plot
+pdf(file.path(OUTDIR_DOUBLET, "02_Doublet_UMAP_Visualization.pdf"), width = 8, height = 6)
+print(umap_doublet)
+dev.off()
+
+cat("   ✓ Saved: 02_Doublet_UMAP_Visualization.pdf\n\n")
+
+
+
+
+```
+
+```{r}
+sce <- sce_doublet
+```
+
+
+# 9. REMOVE DOUBLETS AND CREATE SINGLET OBJECT
+
+```{r}
+cat("\n")
+cat(paste(rep("=", 60), collapse = ""), "\n")
+cat("STEP 4 - REMOVING DOUBLETS\n")
+cat(paste(rep("=", 60), collapse = ""), "\n\n")
+
+cat("9. Removing predicted doublets...\n")
+
+# ------------------------------------------------------------
+# Create singlet-only object
+# ------------------------------------------------------------
+sce_singlets <- subset(
+  sce_doublet,
+  subset = doublet_status == "Singlet"
+)
+
+# ------------------------------------------------------------
+# Summary statistics
+# ------------------------------------------------------------
+cells_before <- ncol(sce_doublet)
+cells_after  <- ncol(sce_singlets)
+
+cells_removed <- cells_before - cells_after
+removal_rate  <- round(100 * cells_removed / cells_before, 2)
+
+cat("   Cells before doublet removal:", format(cells_before, big.mark=","), "\n")
+cat("   Cells after doublet removal: ", format(cells_after, big.mark=","), "\n")
+cat("   Doublets removed:            ", format(cells_removed, big.mark=","), "\n")
+cat("   Doublet removal rate:        ", removal_rate, "%\n\n")
+
+cat("   ✓ Singlet-only object created: sce_singlets\n\n")
+
+```
+
+# 10. UPDATE METADATA AND REORDER FACTORS
+
+```{r}
+cat("\n10. Updating metadata...\n")
+
+# Create ordered factor for treatment groups based on new grouping logic
+if ("orig.ident" %in% colnames(sce_singlets@meta.data)) {
+  cat("   Creating ordered 'type' factor based on new groupings...\n")
+  
+  # Assigning groups based on new NR and R criteria
+  sce_singlets$type <- ifelse(
+    sce_singlets$orig.ident %in% c("CHY", "ZGS"), "NR",  # NR group
+    ifelse(sce_singlets$orig.ident %in% c("ZDZ", "LSF", "BBH", "XAC", "DSM"), "R", NA)
+  )
+  
+  # Check if there are any NA values (which means some samples didn't fit into NR or R)
+  if (any(is.na(sce_singlets$type))) {
+    cat("   WARNING: Some samples do not fit into NR or R groups. These will be marked as NA.\n")
+  }
+  
+  cat("   ✓ Groups assigned: NR (CHY, ZGS), R (ZDZ, LSF, BBH, XAC, DSM)\n")
+} else {
+  cat("   WARNING: 'orig.ident' column not found in metadata\n")
+}
+
+# Check final metadata
+cat("\n   Final metadata columns:\n")
+print(colnames(sce_singlets@meta.data))
+
+```
+
+# 11. SAVE RESULTS
+
+```{r}
+# Ensure the output directory exists
+OUTDIR_DOUBLET <- file.path(OUTDIR_PREPROCESS, "05_Doublet_Removal")
+
+# Create the folder if it doesn't exist
+if (!dir.exists(OUTDIR_DOUBLET)) {
+  dir.create(OUTDIR_DOUBLET, recursive = TRUE)
+  cat("Created folder:", OUTDIR_DOUBLET, "\n")
+} else {
+  cat("Folder already exists:", OUTDIR_DOUBLET, "\n")
+}
+
+# Save the singlet-only object in the appropriate folder
+saveRDS(sce_singlets, file.path(OUTDIR_DOUBLET, "sce_singlets_only.rds"))
+cat("   ✓ Singlet-only object saved: sce_singlets_only.rds\n")
+
+
+```
+
+# 12. FINAL SUMMARY
+
+```{r}
+cat("\n")
+cat(paste(rep("=", 60), collapse = ""), "\n")
+cat("STEP 4 COMPLETE: DOUBLET REMOVAL\n")
+cat(paste(rep("=", 60), collapse = ""), "\n")
+
+# Specify the output folder where files are saved
+OUTDIR_DOUBLET <- file.path(OUTDIR_PREPROCESS, "05_Doublet_Removal")
+
+cat("\nSUMMARY:\n")
+cat("Output folder:      ", OUTDIR_DOUBLET, "\n")
+cat("Input cells:        ", format(ncol(sce), big.mark = ","), "\n")
+cat("Singlets kept:      ", format(ncol(sce_singlets), big.mark = ","), "\n")
+cat("Doublets removed:   ", format(ncol(sce) - ncol(sce_singlets), big.mark = ","),
+    " (", round(100 * (ncol(sce) - ncol(sce_singlets)) / ncol(sce), 2), "%)\n")
+
+cat("\nPARAMETERS USED (from Step 3):\n")
+cat("  PCA dimensions:        ", pc.nums, "\n")
+cat("  Clustering resolution: ", cluster_resolution, "\n")
+
+cat("\nDOUBLET DETECTION RESULTS:\n")
+cat("  Multiplet rate:        ", multiplet_rate, "\n")
+cat("  Optimal pK:            ", optimal.pk, "\n")
+cat("  Homotypic proportion:  ", round(homotypic.prop, 3), "\n")
+
+cat("\nOUTPUT FILES GENERATED:\n")
+cat("  1. 01_Doublet_QC_ViolinPlots.pdf\n")
+cat("  2. 02_Doublet_UMAP_Visualization.pdf\n")
+cat("  3. sce_singlets_only.rds (main object)\n")
+cat("  4. doublet_removal_summary.csv\n")
+cat("  5. doubletfinder_parameters.csv\n\n")
+
+cat("✓ Doublet detection complete\n")
+cat("✓ Using existing PCA and clustering from Step 3\n")
+cat("✓ Doublets identified and removed\n")
+cat("✓ Clean singlet-only dataset ready for downstream analysis\n\n")
+
+```
+
+```{r}
+
+rm(list = ls(all.names = TRUE)) # will clear all objects including hidden objects
+gc() # free up memory and report the memory usage
+cat("\014")
+```
+
+
+# Step5. Ambient RNA Removal (decontX)
+
+```{r}
+cat("\n")
+cat(paste(rep("=", 60), collapse = ""), "\n")
+cat("STEP 5: AMBIENT RNA REMOVAL USING DECONTX\n")
+cat(paste(rep("=", 60), collapse = ""), "\n\n")
+
+# Load required libraries
+library(Seurat)
+library(decontX)
+library(ggplot2)
+library(patchwork)
+```
+# 1. SETUP AND CREATE OUTPUT FOLDER
+
+
+```{r}
+cat("\n")
+cat(paste(rep("=", 60), collapse = ""), "\n")
+cat("STEP 5 - DECONTX CONTAMINATION REMOVAL\n")
+cat(paste(rep("=", 60), collapse = ""), "\n\n")
+
+cat("1. Setting up decontX analysis...\n")
+
+
+# ============================================================
+# Output folder structure (same logic as Step 4)
+# ============================================================
+
+# Main output directory for decontX
+OUTDIR_DECONTX <- file.path(
+  OUTDIR_PREPROCESS,
+  "06_decontX_Removal"
+)
+
+# Create base folder if needed
+dir.create(OUTDIR_DECONTX, recursive = TRUE, showWarnings = FALSE)
+
+# Create one run-specific subfolder (timestamped)
+timestamp <- format(Sys.time(), "%Y%m%d_%H%M")
+
+RUN_DECONTX <- file.path(
+  OUTDIR_DECONTX,
+  paste0("Run_", timestamp)
+)
+
+dir.create(RUN_DECONTX, recursive = TRUE, showWarnings = FALSE)
+
+cat("   ✓ Output folder created:\n")
+cat("     ", RUN_DECONTX, "\n\n")
+
+
+# ============================================================
+# Load singlet-only dataset from Step 4
+# ============================================================
+
+cat("   Loading singlet-only object from Step 4...\n")
+
+sce_singlets <- readRDS(
+  file.path(OUTDIR_DOUBLET, "sce_singlets_only.rds")
+)
+
+sce <- sce_singlets
+
+cat("   ✓ Dataset loaded successfully\n")
+cat("   Cells in dataset:", format(ncol(sce), big.mark=","), "\n")
+cat("   Genes in dataset:", format(nrow(sce), big.mark=","), "\n\n")
+
+```
+
+# 2. RUN DECONTX FOR CONTAMINATION ESTIMATION
+
+```{r}
+cat("\n")
+cat(paste(rep("=", 60), collapse = ""), "\n")
+cat("STEP 5: DECONTAMINATION WITH DECONTX\n")
+cat(paste(rep("=", 60), collapse = ""), "\n\n")
+
+# Create descriptive folder name
+timestamp <- format(Sys.time(), "%Y%m%d_%H%M")
+folder_name <- sprintf("05_decontX_contamination_%.1f_%s", 0.2, timestamp)
+
+# Create the output folder if it doesn't exist
+if (!dir.exists(folder_name)) {
+  dir.create(folder_name, recursive = TRUE)
+  cat("   Created output folder:", folder_name, "\n")
+}
+
+# ===============================
+# 1. Contamination feature plot
+# ===============================
+cat("   Creating contamination feature plot...\n")
+p_contamination <- FeaturePlot(
+  sce,
+  features = 'Contamination',
+  raster = FALSE,
+  reduction = "umap"
+) +
+  scale_color_viridis_c(option = "plasma") +
+  ggtitle(paste('Contamination Scores -', format(ncol(sce), big.mark = ","), 'cells')) +
+  theme_bw() +
+  theme(panel.grid = element_blank(),
+        axis.text = element_blank(),
+        axis.ticks = element_blank())
+
+# Save contamination feature plot to the correct path
+contamination_plot_path <- file.path(folder_name, "01_Contamination_Scores_UMAP.pdf")
+pdf(contamination_plot_path, width = 8, height = 6)
+print(p_contamination)
+dev.off()
+cat("   ✓ Contamination UMAP plot saved to:\n")
+cat("     ", contamination_plot_path, "\n")
+
+# ===============================
+# 2. Contamination histogram plot
+# ===============================
+cat("   Creating contamination histogram...\n")
+p_histogram <- ggplot(data.frame(Contamination = sce$Contamination),
+                      aes(x = Contamination)) +
+  geom_histogram(bins = 50, fill = "steelblue", alpha = 0.7) +
+  geom_vline(xintercept = 0.2, color = "red", linetype = "dashed", size = 1) +
+  labs(x = "Contamination Score", y = "Number of Cells",
+       title = "Distribution of Contamination Scores",
+       subtitle = paste("Red line: Filter threshold at 0.2")) +
+  theme_bw()
+
+# Save contamination histogram to the correct path
+contamination_histogram_path <- file.path(folder_name, "02_Contamination_Distribution.pdf")
+pdf(contamination_histogram_path, width = 8, height = 6)
+print(p_histogram)
+dev.off()
+cat("   ✓ Contamination distribution plot saved to:\n")
+cat("     ", contamination_histogram_path, "\n")
+
+# ===============================
+# 3. Save contamination statistics
+# ===============================
+contamination_stats <- data.frame(
+  Metric = c("Mean", "Median", "Min", "Max", "SD"),
+  Value = c(mean(sce$Contamination),
+            median(sce$Contamination),
+            min(sce$Contamination),
+            max(sce$Contamination),
+            sd(sce$Contamination))
+)
+
+# Save contamination statistics to CSV
+write.csv(contamination_stats,
+          file.path(folder_name, "contamination_statistics.csv"),
+          row.names = FALSE)
+cat("   ✓ Contamination statistics saved to:\n")
+cat("     ", file.path(folder_name, "contamination_statistics.csv"), "\n")
+
+```
+
+
+# 3. VISUALIZE CONTAMINATION BEFORE FILTERING
+
+```{r}
+cat("\n3. Visualizing contamination before filtering...\n")
+
+
+
+# Feature plot of contamination
+cat("   Creating contamination feature plot...\n")
+p_contamination <- FeaturePlot(sce,
+                               features = 'Contamination',
+                               raster = FALSE,
+                               reduction = "umap") +
+  scale_color_viridis_c(option = "plasma") +
+  ggtitle(paste('Contamination Scores -', format(ncol(sce), big.mark = ","), 'cells')) +
+  theme_bw() +
+  theme(panel.grid = element_blank(),
+        axis.text = element_blank(),
+        axis.ticks = element_blank())
+
+# Save feature plot to the correct folder
+output_plot_path <- file.path(OUTDIR_DECONTX, "01_Contamination_Scores_UMAP.pdf")
+pdf(output_plot_path, width = 8, height = 6)
+print(p_contamination)
+dev.off()
+cat("   ✓ Contamination UMAP plot saved at:", output_plot_path, "\n")
+
+# Histogram of contamination scores
+cat("   Creating contamination histogram...\n")
+p_histogram <- ggplot(data.frame(Contamination = sce$Contamination),
+                      aes(x = Contamination)) +
+  geom_histogram(bins = 50, fill = "steelblue", alpha = 0.7) +
+  geom_vline(xintercept = 0.2, color = "red", linetype = "dashed", size = 1) +
+  labs(x = "Contamination Score", y = "Number of Cells",
+       title = "Distribution of Contamination Scores",
+       subtitle = paste("Red line: Filter threshold at 0.2")) +
+  theme_bw()
+
+# Save histogram plot to the correct folder
+output_histogram_path <- file.path(OUTDIR_DECONTX, "02_Contamination_Distribution.pdf")
+pdf(output_histogram_path, width = 8, height = 6)
+print(p_histogram)
+dev.off()
+cat("   ✓ Contamination distribution plot saved at:", output_histogram_path, "\n")
+
+
+```
+
+# 4. TEST MULTIPLE CONTAMINATION THRESHOLDS WITH UMAP COMPARISONS
+
+
+```{r}
+cat("\n4. Testing multiple contamination thresholds with UMAP comparisons...\n")
+
+# ============================================================
+# OUTPUT PATH
+# ============================================================
+
+OUTDIR_DECONTX <- file.path(
+  OUTDIR_PREPROCESS,
+  "06_decontX_Removal"
+)
+
+timestamp <- format(Sys.time(), "%Y%m%d_%H%M")
+
+RUN_DECONTX <- file.path(
+  OUTDIR_DECONTX,
+  paste0("Threshold_Testing_", timestamp)
+)
+
+if (!dir.exists(RUN_DECONTX)) {
+  dir.create(RUN_DECONTX, recursive = TRUE)
+}
+
+cat("✓ All threshold testing results will be saved in:\n")
+cat("  ", RUN_DECONTX, "\n\n")
+
+
+# ============================================================
+# Thresholds to test
+# ============================================================
+
+thresholds_to_test <- c(0.05, 0.09, 0.10, 0.15, 0.20, 0.25)
+
+cat("   Testing thresholds:\n")
+for (i in seq_along(thresholds_to_test)) {
+  cat(sprintf("     %d. Contamination < %.3f\n", i, thresholds_to_test[i]))
+}
+
+cells_before <- ncol(sce)
+cat("   Total cells before filtering:", format(cells_before, big.mark=","), "\n")
+
+
+# ============================================================
+# Store filtered objects (in memory only)
+# ============================================================
+
+filtered_objects <- list()
+threshold_results <- data.frame()
+umap_plots_after <- list()
+
+
+# ============================================================
+# Baseline plot
+# ============================================================
+
+cat("\n   Creating baseline UMAP (before filtering)...\n")
+
+p_before_base <- DimPlot(
+  sce,
+  reduction = "umap",
+  raster = FALSE,
+  label = TRUE
+) +
+  ggtitle("BEFORE FILTERING") +
+  theme_bw()
+
+pdf(file.path(RUN_DECONTX, "05a_Baseline_UMAP_Before_Filtering.pdf"),
+    width = 10, height = 6)
+print(p_before_base)
+dev.off()
+
+
+# ============================================================
+# Loop through thresholds (NO saving Seurat objects here)
+# ============================================================
+
+cat("\n   Testing each threshold...\n")
+
+for (threshold in thresholds_to_test) {
+
+  threshold_label <- sprintf("Threshold_%.3f", threshold)
+  cat("   → Threshold:", threshold, "\n")
+
+  # Filter cells
+  sce_filtered <- sce[, sce$Contamination < threshold]
+
+  cells_kept <- ncol(sce_filtered)
+  cells_removed <- cells_before - cells_kept
+  removal_pct <- round(100 * cells_removed / cells_before, 2)
+
+  # Store object ONLY in memory
+  filtered_objects[[threshold_label]] <- sce_filtered
+
+  # Save summary stats
+  threshold_results <- rbind(
+    threshold_results,
+    data.frame(
+      Threshold = threshold,
+      Cells_Kept = cells_kept,
+      Cells_Removed = cells_removed,
+      Percent_Removed = removal_pct,
+      Max_Contamination_Kept = round(max(sce_filtered$Contamination), 3)
+    )
+  )
+
+  # Create UMAP plot
+  p_umap <- DimPlot(
+    sce_filtered,
+    reduction = "umap",
+    raster = FALSE,
+    label = FALSE
+  ) +
+    ggtitle(paste0("Contamination < ", threshold)) +
+    labs(subtitle = paste0("Kept: ", cells_kept,
+                           " (Removed ", removal_pct, "%)")) +
+    theme_bw()
+
+  # Save plot
+  pdf(file.path(
+    RUN_DECONTX,
+    sprintf("05b_UMAP_Threshold_%.3f.pdf", threshold)
+  ), width = 10, height = 6)
+
+  print(p_umap)
+  dev.off()
+
+  cat("      Saved UMAP plot only (NO object saved yet)\n")
+}
+
+
+# ============================================================
+# Save summary CSV
+# ============================================================
+
+write.csv(
+  threshold_results,
+  file.path(RUN_DECONTX, "threshold_testing_results.csv"),
+  row.names = FALSE
+)
+
+cat("\n✓ Threshold testing summary saved:\n")
+cat("  ", file.path(RUN_DECONTX, "threshold_testing_results.csv"), "\n")
+
+
+# ============================================================
+# IMPORTANT MESSAGE
+# ============================================================
+
+cat("\n====================================================\n")
+cat("NEXT STEP:\n")
+cat("1. Open the saved UMAP PDFs\n")
+cat("2. Decide which threshold looks best\n")
+cat("3. THEN run the next block to save ONLY the final object\n")
+cat("====================================================\n\n")
+
+
+
+```
+
+# 5. APPLY SELECTED THRESHOLD 
+
+```{r}
+selected_threshold <- 0.20
+```
+
+# 7. SAVE FINAL FILTERED OBJECT
+```{r}
+cat("\n5. Saving final filtered Seurat object...\n")
+
+threshold_label <- sprintf("Threshold_%.3f", selected_threshold)
+
+sce_final <- filtered_objects[[threshold_label]]
+
+FINAL_FILE <- file.path(
+  RUN_DECONTX,
+  paste0("sce_decontX_filtered_final_threshold_", selected_threshold, ".rds")
+)
+
+saveRDS(sce_final, FINAL_FILE)
+
+cat("✓ Final filtered Seurat object saved:\n")
+cat("  ", FINAL_FILE, "\n")
+cat("✓ Threshold chosen:", selected_threshold, "\n\n")
+
+```
+
+# FINAL SUMMARY
+
+```{r}
+
+
+# Save final filtering summary
+final_summary <- data.frame(
+  Parameter = c("Contamination_Threshold",
+                "Cells_Before_Filtering",
+                "Cells_After_Filtering",
+                "Cells_Removed",
+                "Percent_Kept",
+                "Percent_Removed",
+                "Mean_Contamination_Before",
+                "Mean_Contamination_After",
+                "Max_Contamination_Before",
+                "Max_Contamination_After"),
+  Value = c(selected_threshold,
+            cells_before,
+            cells_after,
+            cells_removed,
+            threshold_row$Percent_Kept,
+            threshold_row$Percent_Removed,
+            round(mean(sce$Contamination), 3),
+            round(mean(sce_filtered$Contamination), 3),
+            round(max(sce$Contamination), 3),
+            round(max(sce_filtered$Contamination), 3))
+)
+
+write.csv(final_summary,
+          file.path(folder_name, "final_filtering_summary_0.25.csv"),
+          row.names = FALSE)
+cat("   ✓ Final filtering summary saved\n")
+
+
+# 6. FINAL SUMMARY AND STATISTICS
+# ============================================================#
+
+cat("\n6. Final Summary:\n")
+
+# Show the total cells before and after filtering
+cat("   Total cells before filtering: ", format(cells_before, big.mark = ","), "\n")
+cat("   Total cells after filtering:  ", format(cells_after, big.mark = ","), " (", round(100 * cells_after / cells_before, 2), "% kept)\n")
+cat("   Total cells removed:          ", format(cells_removed, big.mark = ","), " (", round(100 * cells_removed / cells_before, 2), "% removed)\n")
+
+# Show mean contamination before and after filtering
+cat("   Mean contamination before filtering: ", round(mean(sce$Contamination), 3), "\n")
+cat("   Mean contamination after filtering:  ", round(mean(sce_filtered$Contamination), 3), "\n")
+
+# Show the selected threshold value
+cat("   Contamination threshold applied:  <", selected_threshold, "\n\n")
+
+# Summarize the results and output files generated
+cat("\nOUTPUT FILES GENERATED:\n")
+cat("  1. ", FINAL_FILE, "\n")
+cat("  2. Final filtering summary file: final_filtering_summary.csv\n")
+cat("  3. UMAP and other plots generated during the analysis\n")
+cat("  4. Individual threshold test files (Section 4)\n\n")
+
+cat("✓ decontX contamination filtering complete\n")
+cat("✓ Threshold", selected_threshold, "applied successfully\n")
+cat("✓ Final dataset ready for downstream analysis\n")
+
+cat("\nNEXT STEPS:\n")
+cat("1. Use the filtered Seurat object ('sce_final') for further analysis\n")
+cat("2. Proceed to Step 6 for cell type identification\n")
+cat("3. Ensure that only non-contaminated cells are included in downstream analyses\n")
+
+```
+
+# Step6: Remove clusters with less than 50 cells
+
+Load the object 
+
+Option1： By the code before 
+```{r}
+sce_filter <- filtered_objects[[threshold_label]]
+```
+
+Option2: By file path 
+
+```{r}
+sce_filter <- read_rds("/mnt/home/lixuehan/Sce_Project/GJ24141_wang/01_Preprocess/06_decontX_Removal/Threshold_Testing_20260130_1347/sce_decontX_filtered_final_threshold_0.2.rds")
+```
+
+
+```{r}
+# Step 6 subfolder for cluster cleaning results
+step6_folder <- file.path(OUTDIR_PREPROCESS, "06_Cluster_Cleaning")
+
+# Create the folder if it doesn't exist
+if (!dir.exists(step6_folder)) {
+  dir.create(step6_folder, recursive = TRUE)
+  cat("Created output folder:", step6_folder, "\n")
+}
+
+cat("Results will be saved in:", step6_folder, "\n\n")
+
+# Load the previously filtered Seurat object
+sce.ambient <- sce_filter
+
+# Check current cluster distribution
+cluster_counts <- table(Idents(sce.ambient))
+cat("Current cluster counts:\n")
+print(cluster_counts)
+
+# Identify clusters with < 50 cells
+clusters_to_remove <- names(cluster_counts[cluster_counts < 50])
+cat("\nClusters to remove (< 50 cells):", clusters_to_remove, "\n")
+
+# Remove small clusters
+sce.cleaned <- subset(sce.ambient, idents = clusters_to_remove, invert = TRUE)
+
+cat("\nNew cluster counts after cleaning:\n")
+new_counts <- table(Idents(sce.cleaned))
+print(new_counts)
+
+# Regenerate UMAP
+sce.cleaned <- RunUMAP(sce.cleaned, reduction = "pca", dims = 1:30)
+
+# Regenerate t-SNE
+sce.cleaned <- RunTSNE(sce.cleaned, reduction = "pca", dims = 1:30)
+
+# Generate UMAP plot
+umap_plot <- DimPlot(sce.cleaned, reduction = "umap", label = TRUE)
+
+# Generate t-SNE plot
+tsne_plot <- DimPlot(sce.cleaned, reduction = "tsne", label = TRUE)
+
+# Save UMAP separately
+umap_path <- file.path(step6_folder, "cleaned_umap.pdf")
+pdf(umap_path, width = 8, height = 6)
+print(umap_plot)
+dev.off()
+cat("\nUMAP saved as:", umap_path, "\n")
+
+# Save t-SNE separately
+tsne_path <- file.path(step6_folder, "cleaned_tsne.pdf")
+pdf(tsne_path, width = 8, height = 6)
+print(tsne_plot)
+dev.off()
+cat("t-SNE saved as:", tsne_path, "\n")
+
+# Save cleaned Seurat object
+cleaned_object_path <- file.path(step6_folder, "sce_cleaned_clusters.rds")
+saveRDS(sce.cleaned, cleaned_object_path)
+cat("Cleaned object saved as:", cleaned_object_path, "\n")
+
+# Summary
+cat("\nSUMMARY:\n")
+cat("Cells before:", ncol(sce.ambient), "\n")
+cat("Cells after:", ncol(sce.cleaned), "\n")
+cat("Cells removed:", ncol(sce.ambient) - ncol(sce.cleaned), "\n")
+cat("Removal percentage:", round(100 * (ncol(sce.ambient) - ncol(sce.cleaned)) / ncol(sce.ambient), 2), "%\n")
+
+cat("Step 6 completed successfully!\n")
+
+```
+
+# Step 7: Generate Final UMAP and t-SNE Visualizations
+
+```{r}
+cat("\n")
+cat(paste(rep("=", 60), collapse = ""), "\n")
+cat("STEP 7: GENERATING FINAL VISUALIZATIONS\n")
+cat(paste(rep("=", 60), collapse = ""), "\n\n")
+
+# ============================================================
+# Step 7 Output Folder (inside Preprocess)
+# ============================================================
+
+step7_folder <- file.path(OUTDIR_PREPROCESS, "07_Final_Visualizations")
+
+if (!dir.exists(step7_folder)) {
+  dir.create(step7_folder, recursive = TRUE)
+  cat("✓ Created output folder:\n")
+}
+cat("Results will be saved in:\n  ", step7_folder, "\n\n")
+
+
+# ============================================================
+# Load CLEANED object from Step 6 (NOT singlets again!)
+# ============================================================
+
+cat("Loading cleaned object from Step 6...\n")
+
+sce <- readRDS(
+  file.path(
+    OUTDIR_PREPROCESS,
+    "06_Cluster_Cleaning",
+    "sce_cleaned_clusters.rds"
+  )
+)
+
+cat("✓ Cleaned object loaded\n")
+cat("Cells:", ncol(sce), "\n")
+cat("Clusters:", length(unique(Idents(sce))), "\n\n")
+
+
+# ============================================================
+# 1. Final UMAP Plot
+# ============================================================
+
+cat("1. Generating final UMAP plot...\n")
+
+umap_plot <- DimPlot(
+  sce,
+  reduction = "umap",
+  label = TRUE,
+  label.size = 4,
+  repel = TRUE
+) +
+  ggtitle("Final UMAP (Cleaned Clusters)") +
+  labs(subtitle = paste(
+    "Cells:", ncol(sce),
+    "| Clusters:", length(unique(Idents(sce)))
+  )) +
+  theme_bw() +
+  theme(
+    plot.title = element_text(hjust = 0.5, face = "bold", size = 14),
+    plot.subtitle = element_text(hjust = 0.5)
+  )
+
+ggsave(
+  filename = file.path(step7_folder, "01_Final_UMAP.pdf"),
+  plot = umap_plot,
+  width = 8, height = 6
+)
+
+cat("✓ Saved: 01_Final_UMAP.pdf\n\n")
+
+
+# ============================================================
+# 2. Final t-SNE Plot
+# ============================================================
+
+cat("2. Generating final t-SNE plot...\n")
+
+tsne_plot <- DimPlot(
+  sce,
+  reduction = "tsne",
+  label = TRUE,
+  label.size = 4,
+  repel = TRUE
+) +
+  ggtitle("Final t-SNE (Cleaned Clusters)") +
+  labs(subtitle = paste(
+    "Cells:", ncol(sce),
+    "| Clusters:", length(unique(Idents(sce)))
+  )) +
+  theme_bw() +
+  theme(
+    plot.title = element_text(hjust = 0.5, face = "bold", size = 14),
+    plot.subtitle = element_text(hjust = 0.5)
+  )
+
+ggsave(
+  filename = file.path(step7_folder, "02_Final_tSNE.pdf"),
+  plot = tsne_plot,
+  width = 8, height = 6
+)
+
+cat("✓ Saved: 02_Final_tSNE.pdf\n\n")
+
+
+# ============================================================
+# 3. Sample vs Cluster Comparison Panels
+# ============================================================
+
+cat("3. Generating comparison plots...\n")
+
+# UMAP comparisons
+umap_by_sample <- DimPlot(
+  sce, reduction = "umap", group.by = "orig.ident"
+) + ggtitle("UMAP by Sample")
+
+umap_by_cluster <- DimPlot(
+  sce, reduction = "umap", label = TRUE
+) + ggtitle("UMAP by Cluster")
+
+# tSNE comparisons
+tsne_by_sample <- DimPlot(
+  sce, reduction = "tsne", group.by = "orig.ident"
+) + ggtitle("t-SNE by Sample")
+
+tsne_by_cluster <- DimPlot(
+  sce, reduction = "tsne", label = TRUE
+) + ggtitle("t-SNE by Cluster")
+
+
+# Save combined panels
+ggsave(
+  filename = file.path(step7_folder, "03_UMAP_Comparison.pdf"),
+  plot = umap_by_sample | umap_by_cluster,
+  width = 12, height = 6
+)
+
+ggsave(
+  filename = file.path(step7_folder, "04_tSNE_Comparison.pdf"),
+  plot = tsne_by_sample | tsne_by_cluster,
+  width = 12, height = 6
+)
+
+cat("✓ Saved: 03_UMAP_Comparison.pdf\n")
+cat("✓ Saved: 04_tSNE_Comparison.pdf\n\n")
+
+
+# ============================================================
+# 4. Save Final Object (Cleaned + Ready)
+# ============================================================
+
+FINAL_OBJECT <- file.path(step7_folder, "sce_final_cleaned.rds")
+
+saveRDS(sce, FINAL_OBJECT)
+
+cat("✓ Final cleaned object saved:\n")
+cat("  ", FINAL_OBJECT, "\n\n")
+
+
+# ============================================================
+# FINAL SUMMARY
+# ============================================================
+
+cat(paste(rep("=", 60), collapse = ""), "\n")
+cat("STEP 7 COMPLETE: FINAL VISUALIZATIONS GENERATED\n")
+cat(paste(rep("=", 60), collapse = ""), "\n\n")
+
+cat("Output folder:\n  ", step7_folder, "\n\n")
+cat("Final cells:", ncol(sce), "\n")
+cat("Final clusters:", length(unique(Idents(sce))), "\n\n")
+
+cat("Plots saved:\n")
+cat("  01_Final_UMAP.pdf\n")
+cat("  02_Final_tSNE.pdf\n")
+cat("  03_UMAP_Comparison.pdf\n")
+cat("  04_tSNE_Comparison.pdf\n")
+cat("Final object:\n")
+cat("  sce_final_cleaned.rds\n\n")
+
+cat("✓ Pipeline complete!\n")
+
+```
+

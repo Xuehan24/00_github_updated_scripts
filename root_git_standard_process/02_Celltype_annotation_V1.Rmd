@@ -1,0 +1,826 @@
+---
+title: "Celltype_annotation_V1"
+author: "Xuehan Li"
+date: "2026-01-30"
+output: html_document
+---
+# Step1 Need to tested by the singleR of automatic 
+
+```{r}
+library(celldex)
+library(SingleR)
+library(Seurat)
+library(BiocParallel)
+```
+
+# Set output path
+
+```{r}
+outpath <- "/mnt/home/lixuehan/Sce_Project/GJ24141/02_Celltype_anno/"
+dir.create(outpath, showWarnings = FALSE, recursive = TRUE)
+```
+
+# Load the seurat object 
+```{r}
+scRNA_harmony <- readRDS("/mnt/home/lixuehan/Sce_Project/GJ24141/01_Preprocess/07_Final_Visualizations/sce_final_cleaned.rds")
+# check with loading 
+table(scRNA_harmony@active.ident)
+```
+
+
+```{r}
+sce <- scRNA_harmony
+```
+
+# Single R analysis 
+
+
+## Function
+
+```{r}
+# Automated cell type annotation using SingleR with parallel processing and visualization
+run_singleR_analysis <- function(seurat_object, 
+                                 species = "human",  # Choose "human" or "mouse"
+                                 sample_percentage = 0.3, 
+                                 workers = 4,
+                                 outpath = "/path/to/output") {
+  
+  cat("STARTING SINGLER ANALYSIS PIPELINE\n")
+  cat("===================================\n")
+  
+  # Show the parameters being used
+  cat("PARAMETERS:\n")
+  cat("Species: ", species, "\n")
+  cat("Sample percentage:", sample_percentage, "\n")
+  cat("Number of workers:", workers, "\n")
+  cat("Output path:", outpath, "\n\n")
+  
+  # Load required packages
+  cat("STEP 1: Loading required packages...\n")
+  pacman::p_load(Seurat, SingleR, celldex, BiocParallel, ggplot2, pheatmap, RColorBrewer)
+  cat("SUCCESS: Packages loaded successfully\n\n")
+  
+  # Set random seed for reproducibility
+  set.seed(123)
+  
+  # Load the appropriate reference dataset based on species
+  cat("STEP 2: Loading reference dataset...\n")
+  if (species == "human") {
+    ref_dataset <- celldex::HumanPrimaryCellAtlasData()  # Human reference
+    cat("SUCCESS: HPCA (HumanPrimaryCellAtlasData) reference loaded\n")
+  } else if (species == "mouse") {
+    ref_dataset <- celldex::MouseRNAseqData()  # Mouse reference
+    cat("SUCCESS: MouseRNAseqData reference loaded\n")
+  } else {
+    stop("Invalid species choice. Please choose either 'human' or 'mouse'.")
+  }
+  
+  cat("INFO: Reference contains", ncol(ref_dataset), "samples and", nrow(ref_dataset), "genes\n")
+  cat("INFO: Cell types available:", length(unique(ref_dataset$label.main)), "\n\n")
+  
+  # Extract counts from Seurat object
+  cat("STEP 3: Extracting count data from Seurat object...\n")
+  pbmc_counts <- GetAssayData(seurat_object, slot = "counts")
+  cat("SUCCESS: Count matrix extracted -", ncol(pbmc_counts), "cells and", nrow(pbmc_counts), "genes\n\n")
+  
+  # Set up parallel processing
+  cat("STEP 4: Setting up parallel processing...\n")
+  param <- MulticoreParam(workers = workers)
+  cat("SUCCESS: Parallel processing enabled with", workers, "cores\n\n")
+  
+  # Run SingleR
+  cat("STEP 5: Running SingleR cell type annotation...\n")
+  cat("INFO: This may take several minutes depending on dataset size\n")
+  pred_full <- SingleR(test = pbmc_counts, 
+                       ref = ref_dataset, 
+                       labels = ref_dataset$label.main,
+                       BPPARAM = param)
+  cat("SUCCESS: SingleR analysis completed\n")
+  cat("INFO:", length(unique(pred_full$labels)), "cell types identified\n\n")
+  
+  # Add predictions to Seurat object
+  cat("STEP 6: Adding predictions to Seurat object...\n")
+  seurat_object$SingleR.labels <- pred_full$labels
+  cat("SUCCESS: Cell type labels added to Seurat object metadata\n\n")
+  
+  # Create cluster annotation table for heatmap
+  cat("STEP 7: Creating cluster annotation table...\n")
+  tab <- table(Assigned = pred_full$labels, Clusters = seurat_object$seurat_clusters)
+  cat("SUCCESS: Contingency table created\n")
+  cat("INFO: Table dimensions:", nrow(tab), "cell types x", ncol(tab), "clusters\n\n")
+  
+  # Create enhanced heatmap
+  cat("STEP 8: Generating heatmap visualization...\n")
+  heatmap_title <- paste("SingleR Cluster Assignment\nTotal cells:", ncol(seurat_object))
+  
+  p <- pheatmap(log10(tab + 10), 
+                color = colorRampPalette(RColorBrewer::brewer.pal(9, "Blues"))(100),
+                main = heatmap_title,
+                cluster_rows = TRUE,
+                cluster_cols = TRUE,
+                display_numbers = F,
+                number_format = "%.0f",
+                fontsize = 10,
+                fontsize_number = 8,
+                angle_col = 45,
+                silent = FALSE)
+  
+  cat("SUCCESS: Heatmap generated\n\n")
+  
+  # Create output subfolder in the given parent directory (outpath)
+  output_folder <- file.path(outpath, "SingleR_autoanno")
+  if (!dir.exists(output_folder)) {
+    dir.create(output_folder, recursive = TRUE)
+    cat("   Created output subfolder:", output_folder, "\n")
+  }
+  
+  # Save heatmap and other results
+  cat("STEP 9: Saving results...\n")
+  
+  # Save the heatmap
+  heatmap_file <- file.path(output_folder, "SingleR_Heatmap.pdf")
+  pdf(heatmap_file, width = 10, height = 8)
+  print(p)
+  dev.off()
+  cat("   ✓ Heatmap saved at:", heatmap_file, "\n")
+  
+  # Save the cluster annotation table
+  cluster_table_file <- file.path(output_folder, "cluster_annotation_table.csv")
+  write.csv(tab, cluster_table_file, row.names = FALSE)
+  cat("   ✓ Cluster annotation table saved at:", cluster_table_file, "\n")
+  
+  # Save the final Seurat object with annotations
+  seurat_output_file <- file.path(output_folder, "seurat_object_with_annotations.rds")
+  saveRDS(seurat_object, seurat_output_file)
+  cat("   ✓ Seurat object with annotations saved at:", seurat_output_file, "\n")
+  
+  # Print summary statistics
+  cat("ANALYSIS COMPLETE - SUMMARY\n")
+  cat("===========================\n")
+  cat("Total cells analyzed:", ncol(seurat_object), "\n")
+  cat("Number of cell types identified:", length(unique(pred_full$labels)), "\n")
+  cat("Number of Seurat clusters:", length(unique(seurat_object$seurat_clusters)), "\n")
+  cat("Most common cell type:", names(which.max(table(pred_full$labels))), "\n")
+  cat("Heatmap data dimensions:", nrow(tab), "rows x", ncol(tab), "columns\n")
+  
+  # Return both heatmap and data
+  return(list(
+    heatmap = p,
+    heatmap_data = tab,
+    predictions = pred_full,
+    seurat_object = seurat_object
+  ))
+}
+
+# Usage Example:
+# For human data:
+# results_human <- run_singleR_analysis(scRNA_harmony, species = "human", workers = 10, sample_percentage = 0.1, outpath = "/mnt/home/lixuehan/Sce_Project/GJ24541/V3_Analysis/")
+
+# For mouse data:
+# results_mouse <- run_singleR_analysis(scRNA_harmony, species = "mouse", workers = 10, sample_percentage = 0.1, outpath = "/mnt/home/lixuehan/Sce_Project/GJ24541/V3_Analysis/")
+
+```
+
+
+With saving 
+```{r}
+results_human <- run_singleR_analysis(scRNA_harmony, species = "human", workers = 10, sample_percentage = 0.1, outpath = "/mnt/home/lixuehan/Sce_Project/GJ24141/02_Celltype_anno")
+
+```
+
+
+Without saving 
+```{r}
+# Usage for human or mouse data
+# For human data:
+results_human <- run_singleR_analysis(scRNA_harmony, species = "human", workers = 10, sample_percentage = 0.1)
+```
+
+
+```{r}
+# For mouse data:
+results_mouse <- run_singleR_analysis(scRNA_harmony, species = "mouse", workers = 10, sample_percentage = 0.1)
+
+```
+
+
+# Manually annotate
+
+```{r}
+library(pacman)
+```
+
+
+```{r}
+pacman::p_load(Seurat, dplyr, ggplot2, magrittr, gtools, stringr, Matrix, tidyverse, 
+               patchwork, data.table, RColorBrewer, ggpubr, ggsci, SCP, SingleR, 
+               pheatmap, multtest, metap)
+```
+
+## Load the seurat object
+
+```{r}
+scRNA_harmony <- readRDS("/mnt/home/lixuehan/Sce_Project/GJ24141/01_Preprocess/07_Final_Visualizations/sce_final_cleaned.rds")
+# check with loading 
+table(scRNA_harmony@active.ident)
+```
+
+
+
+```{r}
+# ============================================
+# Find cluster markers and save to custom folder
+# ============================================
+
+# 1. Manually assign your output parent directory here
+outpath <- "/mnt/home/lixuehan/Sce_Project/GJ24141/02_Celltype_anno/"
+
+
+```
+
+# Find markers 
+
+```{r}
+# 3. Run FindAllMarkers
+markers <- FindAllMarkers(
+  object = scRNA_harmony,
+  logfc.threshold = 0.25,
+  min.pct = 0.5,      # fraction of cells expressing the gene
+  only.pos = TRUE
+)
+
+# 4. Define full output file path
+marker_file <- file.path(outpath, "cluster_markers.csv")
+
+# 5. Save markers to CSV
+write.csv(markers, file = marker_file, row.names = FALSE)
+
+cat("Markers saved successfully to:\n", marker_file, "\n")
+
+```
+
+
+查看显著基因都是什么类型的细胞=====
+CellMarker2.0
+http://117.50.127.228/CellMarker/CellMarkerSearch.jsp?quickSearchInfo=dpt&index_key=2#framekuang
+
+
+## T cells  
+cluster 0 4 13 
+```{r}
+genes_Tcell <- c("CD3D",
+  "CD3E",
+  "CD3G",
+  "CD2")
+
+dotplot <- DotPlot(object = scRNA_harmony, features = genes_Tcell_core) + RotatedAxis()
+dotplot
+
+```
+
+## 
+
+
+
+## Plasma_cell_markers
+cluster 1 
+```{r}
+Plasma_cell_markers <- c(
+  "JCHAIN",
+  "IGKC",
+  "IGLC1",
+  "IGHG1",
+  "IGHG2"
+)
+
+dotplot <- DotPlot(object = scRNA_harmony, features = Plasma_cell_markers) + RotatedAxis()
+dotplot
+```
+
+## Epithelial_markers
+cluster 2
+```{r}
+Epithelial_markers <- c(
+  "EPCAM",
+  "KRT8",
+  "KRT18",
+  "KRT19",
+  "KRT5"
+)
+
+
+
+
+dotplot <- DotPlot(object = scRNA_harmony, features = Epithelial_markers) + RotatedAxis()
+dotplot
+
+```
+
+## Monocytes
+cluster 3 7 
+```{r}
+Monocyte_markers <- c(
+  "LYZ",
+  "CPVL",
+  "IL1A",
+  "NLRP3",
+  "CCL3"
+)
+
+
+dotplot <- DotPlot(object = scRNA_harmony, features = Monocyte_markers) + RotatedAxis()
+dotplot
+```
+
+## Fibroblast_markers
+cluster 5
+```{r}
+Fibroblast_markers <- c(
+  "COL1A1",
+  "COL1A2",
+  "COL6A1",
+  "COL6A2",
+  "COL6A3"
+)
+
+
+dotplot <- DotPlot(object = scRNA_harmony, features = Fibroblast_markers) + RotatedAxis()
+dotplot
+```
+
+## B_cell_markers
+cluster 6
+```{r}
+B_cell_markers <- c(
+  "MS4A1",
+  "CD22",
+  "PAX5",
+  "BANK1",
+  "BLK"
+)
+
+
+
+dotplot <- DotPlot(object = scRNA_harmony, features = B_cell_markers) + RotatedAxis()
+dotplot
+```
+## Neutrophil_markers
+cluster 8
+```{r}
+Neutrophil_markers <- c(
+  "FCGR3B",
+  "CSF3R",
+  "CXCR2",
+  "FPR1",
+  "AQP9"
+)
+
+
+
+dotplot <- DotPlot(object = scRNA_harmony, features = Neutrophil_markers) + RotatedAxis()
+dotplot
+```
+
+## Endothelial_markers
+cluster 9
+```{r}
+Endothelial_markers <- c(
+  "KDR",
+  "CDH5",
+  "CLDN5",
+  "VWF",
+  "TEK",
+  "ROBO4"
+)
+
+dotplot <- DotPlot(object = scRNA_harmony, features = Endothelial_markers) + RotatedAxis()
+dotplot
+
+```
+
+
+## Pericyte_markers
+cluster 10
+```{r}
+Pericyte_markers <- c(
+  "MYH11",
+  "RGS5",
+  "KCNJ8",
+  "ABCC9",
+  "TRPC6"
+)
+
+
+dotplot <- DotPlot(object = scRNA_harmony, features = Pericyte_markers) + RotatedAxis()
+dotplot
+
+```
+
+## Mast_cell_markers
+cluster 11
+```{r}
+Mast_cell_markers <- c(
+  "CPA3",
+  "TPSAB1",
+  "TPSB2",
+  "TPSD1",
+  "MS4A2"
+  )
+
+
+
+dotplot <- DotPlot(object = scRNA_harmony, features = Mast_cell_markers) + RotatedAxis()
+dotplot
+
+```
+
+
+# 开始注释
+
+```{r}
+marker_genes <- list(
+
+  "T cells" = c(
+    "CD3D",
+    "CD3E",
+    "CD3G",
+    "CD2"
+  ),
+
+  "Plasma cells" = c(
+    "JCHAIN",
+    "IGKC",
+    "IGLC1",
+    "IGHG1",
+    "IGHG2"
+  ),
+
+  "Epithelial cells" = c(
+    "EPCAM",
+    "KRT8",
+    "KRT18",
+    "KRT19",
+    "KRT5"
+  ),
+
+  "Monocytes" = c(
+    "LYZ",
+    "CPVL",
+    "IL1A",
+    "NLRP3",
+    "CCL3"
+  ),
+
+  "Fibroblasts" = c(
+    "COL1A1",
+    "COL1A2",
+    "COL6A1",
+    "COL6A2",
+    "COL6A3"
+  ),
+
+  "B cells" = c(
+    "MS4A1",
+    "CD22",
+    "PAX5",
+    "BANK1",
+    "BLK"
+  ),
+
+  "Neutrophils" = c(
+    "FCGR3B",
+    "CSF3R",
+    "CXCR2",
+    "FPR1",
+    "AQP9"
+  ),
+
+  "Endothelial cells" = c(
+    "KDR",
+    "CDH5",
+    "CLDN5",
+    "VWF",
+    "TEK",
+    "ROBO4"
+  ),
+
+  "Pericytes" = c(
+    "MYH11",
+    "RGS5",
+    "KCNJ8",
+    "ABCC9",
+    "TRPC6"
+  ),
+
+  "Mast cells" = c(
+    "CPA3",
+    "TPSAB1",
+    "TPSB2",
+    "TPSD1",
+    "MS4A2"
+  )
+)
+
+```
+
+```{r}
+
+# make dotplot
+dotplot <- DotPlot(sce, features = marker_genes) +
+  RotatedAxis() +
+  scale_color_viridis_c()
+
+# save
+ggsave(
+  filename = file.path(outpath, "gene_marker_dotplot.pdf"),
+  plot = dotplot,
+  width = 20,
+  height = 8,
+  dpi = 300
+)
+
+
+```
+
+# Define the cell type for each cluster 
+```{r}
+cluster_cell_types <- c(
+  "0"  = "T cells",
+  "1"  = "Plasma cells",
+  "2"  = "Epithelial cells",
+  "3"  = "Monocytes",
+  "4"  = "T cells",
+  "5"  = "Fibroblasts",
+  "6"  = "B cells",
+  "7"  = "Monocytes",
+  "8"  = "Neutrophils",
+  "9"  = "Endothelial cells",
+  "10" = "Pericytes",
+  "11" = "Mast cells",
+  "12" = "Epithelial cells",
+  "13" = "T cells"
+)
+
+```
+
+# Assign cell type labels to each cluster
+
+```{r}
+
+sce_anno <- RenameIdents(scRNA_harmony, cluster_cell_types)
+
+# Add cell type information to metadata
+sce_anno$cell_type <- Idents(sce_anno)
+```
+
+```{r}
+# Check with the names
+table(sce_anno$cell_type, sce_anno$orig.ident)
+```
+
+```{r}
+table(sce_anno$cell_type, sce_anno$type)
+```
+
+```{r}
+cell_type_colors <- c(
+  "T cells"            = "#bebada",  # Lavender
+  "Plasma cells"       = "#fb8072",  # Soft red
+  "B cells"            = "#fccde5",  # Pink
+  "Monocytes"          = "#80b1d3",  # Light blue
+  "Neutrophils"        = "#bc80bd",  # Purple
+  "Mast cells"         = "#ffed6f",  # Yellow
+  "Fibroblasts"        = "#fdb462",  # Orange
+  "Endothelial cells"  = "#8dd3c7",  # Teal
+  "Pericytes"          = "#b3de69",  # Green
+  "Epithelial cells"   = "#d9d9d9"   # Gray
+)
+
+```
+
+```{r}
+sce <- sce_anno
+```
+
+# 调整顺序
+
+
+# Set sample order 
+```{r}
+sample_order <- c(
+  "CHY",
+  "ZGS",
+  "ZDZ",
+  "LSF",
+  "BBH",
+  "XAC",
+  "DSM"
+)
+
+```
+
+# Set treatment order 
+```{r}
+treatment_order <- c(
+  "NR",
+  "R"
+)
+
+```
+
+#叠直方图
+
+
+Metadata setup (order + grouping)
+```{r}
+
+# Order samples
+sce@meta.data$orig.ident <- factor(
+  sce@meta.data$orig.ident,
+  levels = sample_order
+)
+
+# Create response type (NR / R)
+sce@meta.data$type <- as.character(sce@meta.data$orig.ident)
+sce@meta.data$type <- ifelse(
+  sce@meta.data$type %in% c("CHY", "ZGS"), "NR", "R"
+)
+sce@meta.data$type <- factor(sce@meta.data$type, levels = treatment_order)
+
+metadata <- sce@meta.data
+
+# Sanity checks
+table(metadata$orig.ident)
+table(metadata$type)
+
+
+```
+
+
+Cell-type composition by sample
+
+```{r}
+cell_type_ratios_sample <- metadata %>%
+  dplyr::group_by(orig.ident, cell_type) %>%
+  dplyr::summarise(count = n(), .groups = "drop") %>%
+  dplyr::group_by(orig.ident) %>%
+  dplyr::mutate(ratio = count / sum(count))
+
+cell_type_ratios_sample$orig.ident <- factor(
+  cell_type_ratios_sample$orig.ident,
+  levels = sample_order
+)
+
+```
+
+Plot (with labels)
+
+```{r}
+p_sample <- ggplot(cell_type_ratios_sample,
+                   aes(x = orig.ident, y = ratio, fill = cell_type)) +
+  geom_bar(stat = "identity") +
+  geom_text(aes(label = scales::percent(ratio, accuracy = 0.1)),
+            position = position_stack(vjust = 0.5),
+            size = 3) +
+  scale_fill_manual(values = cell_type_colors) +
+  theme_classic() +
+  labs(title = "Cell Type Composition Across Samples",
+       x = "Sample",
+       y = "Ratio") +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+ggsave(
+  file.path(outpath, "stacked_cell_type_by_sample.pdf"),
+  p_sample, width = 12, height = 10
+)
+
+```
+
+Plot (no labels)
+
+```{r}
+p_sample_nolabel <- ggplot(cell_type_ratios_sample,
+                           aes(x = orig.ident, y = ratio, fill = cell_type)) +
+  geom_bar(stat = "identity") +
+  scale_fill_manual(values = cell_type_colors) +
+  theme_minimal() +
+  labs(title = "Cell Type Composition Across Samples",
+       x = "Sample",
+       y = "Ratio")
+
+ggsave(
+  file.path(outpath, "stacked_cell_type_by_sample_nolabel.pdf"),
+  p_sample_nolabel, width = 12, height = 10
+)
+
+```
+
+
+Cell-type composition by treatment (NR / R)
+
+```{r}
+cell_type_ratios_treatment <- metadata %>%
+  dplyr::group_by(type, cell_type) %>%
+  dplyr::summarise(count = n(), .groups = "drop") %>%
+  dplyr::group_by(type) %>%
+  dplyr::mutate(ratio = count / sum(count))
+
+cell_type_ratios_treatment$type <- factor(
+  cell_type_ratios_treatment$type,
+  levels = treatment_order
+)
+
+```
+
+Plot (with labels)
+
+```{r}
+p_treat <- ggplot(cell_type_ratios_treatment,
+                  aes(x = type, y = ratio, fill = cell_type)) +
+  geom_bar(stat = "identity") +
+  geom_text(aes(label = scales::percent(ratio, accuracy = 0.1)),
+            position = position_stack(vjust = 0.5),
+            size = 3) +
+  scale_fill_manual(values = cell_type_colors) +
+  theme_classic() +
+  labs(title = "Cell Type Composition Across Treatment",
+       x = "Treatment",
+       y = "Ratio")
+
+ggsave(
+  file.path(outpath, "stacked_cell_type_by_treatment.pdf"),
+  p_treat, width = 6, height = 8
+)
+
+```
+
+Plot (no labels)
+
+```{r}
+p_treat_nolabel <- ggplot(cell_type_ratios_treatment,
+                          aes(x = type, y = ratio, fill = cell_type)) +
+  geom_bar(stat = "identity") +
+  scale_fill_manual(values = cell_type_colors) +
+  theme_minimal() +
+  labs(title = "Cell Type Composition Across Treatment",
+       x = "Treatment",
+       y = "Ratio")
+
+ggsave(
+  file.path(outpath, "stacked_cell_type_by_treatment_nolabel.pdf"),
+  p_treat_nolabel, width = 6, height = 8
+)
+
+```
+
+# UMAP visualizations
+
+```{r}
+p_umap_sample <- DimPlot(
+  sce, reduction = "umap",
+  group.by = "orig.ident", raster = FALSE
+)
+
+p_umap_celltype <- DimPlot(
+  sce, reduction = "umap",
+  group.by = "cell_type",
+  cols = cell_type_colors, label = TRUE
+)
+
+p_umap_treat <- DimPlot(
+  sce, reduction = "umap",
+  group.by = "type", raster = FALSE
+)
+
+p_umap1 <- p_umap_sample | p_umap_celltype
+p_umap2 <- p_umap_treat  | p_umap_celltype
+
+ggsave(
+  file.path(outpath, "sce_umap_sample_celltype.pdf"),
+  p_umap1, width = 18, height = 10
+)
+
+ggsave(
+  file.path(outpath, "sce_umap_treatment_celltype.pdf"),
+  p_umap2, width = 18, height = 10
+)
+
+```
+
+# Tables & object saving
+
+```{r}
+# Cell numbers per cluster
+write.csv(
+  table(Idents(sce)),
+  file = file.path(outpath, "cluster_cell_num.csv")
+)
+
+# Save annotated Seurat object
+saveRDS(
+  sce,
+  file = file.path(outpath, "sce_celltype_annotated.rds")
+)
+
+```
+

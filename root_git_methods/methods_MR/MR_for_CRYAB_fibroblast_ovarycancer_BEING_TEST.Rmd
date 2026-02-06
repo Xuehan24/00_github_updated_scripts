@@ -1,0 +1,1186 @@
+---
+title: "MR_for_CRYAB_fibroblast_ovarycancer"
+author: "Xuehan Li"
+date: "2026-01-22"
+output: html_document
+---
+
+🔍 Why MR specifically needs “so much data”
+
+
+MR analyses require genome-wide context for several reasons:
+
+1. **Instrument selection**
+   - You must scan many SNPs to find strong instruments
+
+2. **LD clumping**
+   - You need nearby SNPs to remove correlated variants
+
+3. **Harmonization**
+   - SNPs must be aligned between:
+     - CRYAB expression (exposure)
+     - Disease GWAS (outcome)
+
+4. **Sensitivity analyses**
+   - Pleiotropy checks
+   - Heterogeneity tests
+   - Robustness analyses
+
+All of these steps require **large SNP sets**.
+
+
+# Load R package
+```{r}
+# 加载R包====
+library(ieugwasr)
+library(TwoSampleMR)
+library(ggplot2)
+library(tidyverse)
+
+```
+
+# Connect to API downloading disease GWAS outcome data
+
+how to get a token 
+
+Go to 👉 https://api.opengwas.io
+
+Log in → generate a new JWT token.
+
+```{r}
+# Set your API token (replace "your_token_here" with your actual token)
+api_token <- "eyJhbGciOiJSUzI1NiIsImtpZCI6ImFwaS1qd3QiLCJ0eXAiOiJKV1QifQ.eyJpc3MiOiJhcGkub3Blbmd3YXMuaW8iLCJhdWQiOiJhcGkub3Blbmd3YXMuaW8iLCJzdWIiOiJ4dWVoYW4ubGlAc3R1ZC51bmliYXMuY2giLCJpYXQiOjE3NjkwNjkxODIsImV4cCI6MTc3MDI3ODc4Mn0.X_k6zgF7lhggHRKpBkok27FmpW-kSj88gyv3rdUweO8uK7RsThBsqoSPPDXKcqfW0Cqhuka12v35mF3tegRstB_T6Wi77iBRBKqyjvWh-Su-lE1883LNezFRKAhi9-cEUlhiQmAoCSheYjA_-G-28pCvwsxA-7WS11MRqsKj-EI9IhY-WMGhnOLL90JITJC5XQbwfrZjQ2mO8CGTKZC-XpJclyAwNrCxHIPeZPAQOWHOI-gTw-sJrDlFIoFfrPB01BJ_92xg4hyrcosHN84pgd7C3Sy9dEnVpXVuANlwQfSQNzc_YRx2fxPnvHkvKjNMMDfc9dnY1yeODhPG6iKWKA"
+# Configure the package to use your token
+# Set as environment variable
+Sys.setenv(OPENGWAS_JWT = api_token)
+
+# Check if the toekn available
+user_info <- user()
+print(user_info)
+# if successfully connected should be multiple lines printed out
+
+```
+
+# STEP 1: Selecting SNPs related to CRYAB expression
+
+Guide on local computer
+"C:\Users\astri\Desktop\Mendelian_Analysis\单细胞中运用孟德尔随机化.pptx"
+
+Get and read GTEx CRYAB SNP table
+
+Go to the website
+https://www.gtexportal.org/home%5B33
+
+Search CRYAB
+https://www.gtexportal.org/home/gene/CRYAB
+
+Download csv file of latest SNPs
+Replace "cryab_gtex_raw.txt" with your filename
+```{r}
+# 1. Read the CSV file
+cryab_raw <- read.csv("cryab_gtex_raw.csv", stringsAsFactors = FALSE)
+head(cryab_raw)
+nrow(cryab_raw)
+# [1] 2176
+```
+# STEP 2: Clean the data====
+
+
+This code selects CRYAB eQTL SNPs, extracts their alleles and effect sizes, and formats them into a valid MR exposure dataset.
+
+Keeps only rows where CRYAB expression was measured in cultured fibroblasts
+
+Why
+GTEx measures expression in many tissues
+MR requires one consistent biological context
+Ovary tissue is not available → fibroblasts are used as a proxy
+
+```{r}
+cryab_fibro <- cryab_raw %>%
+  filter(Tissue == "Cells - Cultured fibroblasts")
+
+head(cryab_fibro)
+nrow(cryab_fibro)
+# 1] 479
+```
+
+
+```{r}
+# Split Variant.Id into chromosome, position, other_allele, effect_allele, build
+# With saving the original Variant. Id
+
+cryab_fibro <- cryab_fibro %>%
+  # 1️⃣ Duplicate Variant.Id into a new column called Variant.Id_original
+  mutate(Variant.Id_original = Variant.Id) %>%
+  # 2️⃣ Split the Variant.Id (the current one) into multiple columns
+  separate(
+    col = Variant.Id,
+    into = c("chr", "pos", "other_allele", "effect_allele", "build"),
+    sep = "_",
+    remove = FALSE  # keeps Variant.Id after splitting
+  )
+head(cryab_fibro)
+
+cryab_fibro <- cryab_fibro %>%
+  mutate(beta = NES,
+         se = NA)   # No SE in small GTEx table, fill later from bulk download
+head(cryab_fibro)
+
+# 5. Select and rename columns for MR exposure format
+cryab_exp <- cryab_fibro %>%
+  select(
+    SNP = SNP.Id,            # rsID name
+    beta,                    # effect size
+    se,                      # standard error
+    effect_allele,           # from split Variant.Id
+    other_allele,            # from split Variant.Id
+    pval = P.Value,            # association p-value
+    variant_id = Variant.Id_original
+    # eaf (effect allele frequency) is optional, not in your file
+  )
+
+head(cryab_exp)
+```
+# STEP 3:在另一处获取se数据====
+
+retrieves the missing standard errors (SEs) for CRYAB eQTL SNPs from the full GTEx v10 dataset, because:
+
+the small GTEx CSV you used earlier does not include SE
+
+
+MR requires both beta and SE
+the full GTEx v10 eQTL archive contains SEs for all SNP–gene pairs
+
+So overall, this step is:
+“Find the official GTEx v10 file that contains SEs for fibroblast CRYAB eQTLs, and extract only that file.”
+
+What are **SEs**? Why **beta (expression difference)** alone is not enough
+Imagine two SNPs:
+
+| SNP  | beta (effect) |
+|------|---------------|
+| SNP1 | 0.20          |
+| SNP2 | 0.20          |
+
+They look the same — but they might not be.
+
+This is where **SE (Standard Error)** comes in.
+
+SE tells you how *precise* that beta estimate is.
+
+| SNP  | beta | SE   | Meaning         |
+|------|------|------|-----------------|
+| SNP1 | 0.20 | 0.01 | Very precise    |
+| SNP2 | 0.20 | 0.20 | Very noisy      |
+
+So:
+
+- **Small SE** → strong, reliable estimate  
+- **Large SE** → weak, uncertain estimate  
+
+What SE really represents (intuition):
+
+SE answers this question:
+
+> *“If we repeated this study many times, how much would this beta vary?”*
+
+SE reflects:
+- sample size  
+- variability in expression  
+- noise in measurement  
+
+
+```{r}
+
+# Path to tar archive
+tar_path <- "GTEx_Analysis_v10_eQTL.tar"
+
+# 1. List files in tar
+tar_files <- untar(tar_path, list = TRUE)
+
+# 2. Find the fibroblast signif_pairs parquet file
+fibro_parquet <- tar_files[grepl("Cells_Cultured_fibroblasts.v10.eQTLs.signif_pairs.parquet", tar_files)]
+
+if(length(fibro_parquet) == 0) {
+  stop("No matching fibroblast signif_pairs.parquet file found in tar.")
+}
+
+# 3. Extract only that file from the tar
+untar(tar_path,
+      files = fibro_parquet,
+      exdir = "extracted_fibro")  # folder to store extracted file
+
+# 4. Build the path to the extracted file
+parquet_path <- file.path("extracted_fibro", fibro_parquet)
+```
+
+# STEP 4: file-format workaround
+
+Use Google Colab to convert the GTEx parquet file into a CSV file, then extract the SE (standard error) column and merge it back into the R exposure data.
+
+Why this step exists at all
+The problem
+GTEx v10 eQTL data is stored as .parquet
+Base R cannot easily read parquet files
+
+Your local R workflow needs CSV / TXT
+So you used Colab (Python) as a bridge.
+
+file need to convert by python on colab:
+it is generated by unzip the tar file before 
+extracted_fibro/
+└── Cells_Cultured_fibroblasts.v10.eQTLs.signif_pairs.parquet
+> "/mnt/home/lixuehan/MR/extracted_fibro/GTEx_Analysis_v10_eQTL_updated/Cells_Cultured_fibroblasts.v10.eQTLs.signif_pairs.parquet"
+
+Colab file path:
+> https://colab.research.google.com/drive/1Qppx_E9V3hTv4XqZTegJy7xi6DLLuPRz#scrollTo=wqKS7RGzw70J
+
+```{r}
+df <- read.csv("CRYAB_fibro.csv", stringsAsFactors = FALSE)
+
+df_SNP_CRYAB_se <- df
+
+head(df_SNP_CRYAB_se)
+colnames(df_SNP_CRYAB_se)
+# "slope_se" is the se we want
+head(df_SNP_CRYAB_se$slope_se)
+
+
+#View(cryab_exp)
+head(df_SNP_CRYAB_se)
+
+
+library(dplyr)
+```
+adds the correct standard error (SE) for each CRYAB SNP into your exposure table so it can be used in Mendelian Randomization
+
+```{r}
+
+# Make sure both dataframes have a column called 'variant_id'
+# If cryab_exp doesn't have it, you need to keep it from before splitting
+
+# Merge slope_se into cryab_exp
+cryab_exp <- cryab_exp %>%
+  left_join(
+    df_SNP_CRYAB_se %>% select(variant_id, slope_se),
+    by = "variant_id"
+  )
+
+# Replace se column in cryab_exp with the matched slope_se
+cryab_exp <- cryab_exp %>%
+  mutate(se = slope_se) %>%       # Fill se with slope_se from df_SNP_CRYAB_se
+  select(-slope_se)               # remove slope_se column if you don't need it
+
+#View(cryab_exp)
+head(cryab_exp)
+
+
+#Remove the duplicates
+cryab_exp <- cryab_exp[!duplicated(cryab_exp$SNP), ]
+
+# Save cryab_exp as a tab-delimited text file
+write.table(
+  cryab_exp,
+  file = "cryab_exposure_fibro.txt",  # full path & filename
+  sep = "\t",           # tab-separated
+  row.names = FALSE,    # don't write row numbers
+  quote = FALSE         # don't put quotes around text
+)
+
+# Check: read back the saved file to confirm
+check_file <- read.table("cryab_exposure_fibro.txt", header = TRUE, sep = "\t")
+head(check_file)
+```
+
+# STEP 5:转换成MR ExposureData
+
+```{r}
+library(TwoSampleMR)
+
+exposure_data_MR <- read_exposure_data(
+  filename = "cryab_exposure_fibro.txt",  # saved from your table
+  sep = "\t",
+  snp_col = "SNP",
+  beta_col = "beta",
+  se_col = "se",
+  effect_allele_col = "effect_allele",
+  other_allele_col = "other_allele",
+  pval_col = "pval"
+)
+
+head(exposure_data_MR)
+```
+
+
+```{r}
+# 利用暴露(CRYAB)中的SNP 获取结果数据====
+
+# Test with only 10 SNPs first
+test_snps <- head(exposure_data_MR$SNP, 10)
+
+# Extract just these 10 SNPs
+test_out_data <- extract_outcome_data(
+  snps = test_snps,
+  outcomes = 'ebi-a-GCST90018668'
+)
+
+print(paste("Successfully extracted", nrow(test_out_data), "out of", length(test_snps), "SNPs"))
+
+# If that works, proceed with the full dataset in small chunks
+```
+
+# 利用暴露(CRYAB)中的SNP 获取结果数据
+
+
+```{r}
+#STEP 1: 因服务器限制，分批获取数据并保存====
+chunk_size <- 50
+snp_chunks <- split(exposure_data_MR$SNP,
+                    ceiling(seq_along(exposure_data_MR$SNP)/chunk_size))
+
+# Create directory for chunk files
+dir.create("chunk_results", showWarnings = FALSE)
+
+chunk_files <- list()
+
+for(i in seq_along(snp_chunks)) {
+  cat("Processing chunk", i, "of", length(snp_chunks), "- SNPs:", length(snp_chunks[[i]]), "\n")
+
+  chunk <- snp_chunks[[i]]
+  filename <- paste0("chunk_results/chunk_", i, "_of_", length(snp_chunks), ".rds")
+
+  tryCatch({
+    # Extract data for this chunk
+    chunk_data <- extract_outcome_data(
+      snps = chunk,
+      outcomes = 'ieu-a-1234'  # This is because we are focusing on disease Ovarian cancer (survival)
+    )
+
+    # Save this chunk to individual file
+    saveRDS(chunk_data, filename)
+
+    # Record successful file
+    chunk_files[[i]] <- list(
+      chunk_number = i,
+      filename = filename,
+      status = "success",
+      snps_requested = length(chunk),
+      snps_extracted = nrow(chunk_data)
+    )
+
+    cat("✓ Chunk", i, "completed. Saved to:", filename, "\n")
+
+  }, error = function(e) {
+    # Record failed chunk
+    chunk_files[[i]] <- list(
+      chunk_number = i,
+      filename = filename,
+      status = "error",
+      error_message = e$message,
+      snps_requested = length(chunk)
+    )
+
+    cat("✗ Chunk", i, "failed:", e$message, "\n")
+  })
+
+  # Save the file list progress
+  saveRDS(chunk_files, "chunk_files_list.rds")
+
+  # Wait 10 minutes between chunks
+  if(i < length(snp_chunks)) {
+    cat("Waiting 10 minutes before next chunk...\n")
+    Sys.sleep(600)
+  }
+}
+
+# Final file list
+saveRDS(chunk_files, "chunk_files_list_complete.rds")
+```
+
+# STEP 2: 整合Outcome数据
+
+```{r}
+
+# Step 2.1: Diagnose and Combine Chunks Properly====
+
+# Load the chunk file list
+chunk_files <- readRDS("chunk_files_list_complete.rds")
+
+# Identify successful chunks
+successful_chunks <- chunk_files[sapply(chunk_files, function(x) x$status == "success")]
+
+# First, inspect the structure of each chunk
+chunk_columns <- list()
+chunk_row_counts <- c()
+
+for(chunk_info in successful_chunks) {
+  chunk_data <- readRDS(chunk_info$filename)
+  chunk_columns[[chunk_info$chunk_number]] <- colnames(chunk_data)
+  chunk_row_counts[chunk_info$chunk_number] <- nrow(chunk_data)
+  cat("Chunk", chunk_info$chunk_number, ":", nrow(chunk_data), "rows,", length(colnames(chunk_data)), "columns\n")
+}
+
+# Check for column name differences
+all_columns <- unique(unlist(chunk_columns))
+print("All column names across chunks:")
+print(all_columns)
+
+# Find common columns across all chunks
+common_columns <- Reduce(intersect, chunk_columns)
+print("Common columns across all chunks:")
+print(common_columns)
+# Step 2.2: Combine Chunks with Consistent Columns====
+# Method 1: Use only common columns
+outcome_data_list <- list()
+
+for(chunk_info in successful_chunks) {
+  chunk_data <- readRDS(chunk_info$filename)
+
+  # Keep only common columns
+  chunk_data_common <- chunk_data[, common_columns, drop = FALSE]
+
+  outcome_data_list[[length(outcome_data_list) + 1]] <- chunk_data_common
+  cat("Processed chunk", chunk_info$chunk_number, "with", nrow(chunk_data_common), "SNPs\n")
+}
+
+# Now combine
+outcome_data_MR <- do.call(rbind, outcome_data_list)
+cat("Total SNPs in combined outcome data:", nrow(outcome_data_MR), "\n")
+
+# Remove any duplicates that might have occurred
+outcome_data_MR <- outcome_data_MR[!duplicated(outcome_data_MR$SNP), ]
+cat("Total SNPs after removing duplicates:", nrow(outcome_data_MR), "\n")
+
+#Step 2.3: Check the Combined Data=====
+
+# Check the structure
+print("Structure of combined outcome data:")
+str(outcome_data_MR)
+
+# Check for missing columns that are essential for MR
+essential_cols <- c("SNP", "effect_allele.outcome", "other_allele.outcome",
+                    "eaf.outcome", "beta.outcome", "se.outcome", "pval.outcome")
+
+missing_cols <- setdiff(essential_cols, colnames(outcome_data_MR))
+if(length(missing_cols) > 0) {
+  print("Missing essential columns:")
+  print(missing_cols)
+} else {
+  print("All essential columns present!")
+}
+
+```
+
+# MR anlysis
+
+```{r}
+# From CRYAB expression data we collected SNP and other vairables
+# Now we have the exposure data named "exposure_data_MR"
+# Correspond outcome data named "outcome_data_MR"
+
+# Step1 HARMONISE====
+dat <- harmonise_data(exposure_data_MR,
+                      outcome_data_MR)
+
+# ### Core Problem in One Sentence
+# The analysis is removing ambiguous genetic variants that could flip the results from positive to negative (or vice versa) due to a data alignment issue.
+
+### 3 Key Points
+
+# 1.  **The Culprit: "Palindromic" SNPs**
+#   *   These are SNPs where the two possible alleles are A/T or C/G.
+# *   They are ambiguous because you can't tell if the data is reported on the forward or reverse DNA strand.
+#
+# 2.  **When It Becomes a Critical Problem**
+#     *   The ambiguity is only dangerous when the allele frequency is ~50% ("intermediate").
+#     *   At 50%, it's impossible to know which allele is which, creating a 50/50 chance of getting the effect direction completely wrong.
+#
+# 3.  **The Solution: Removal**
+#   *   To prevent this severe bias, the analysis automatically and safely removes all such problematic SNPs.
+# *   This ensures the result is robust, even if it reduces the number of genetic variants used.
+
+```
+
+
+# Step2 Run the MR test
+Run Mendelian Randomization using default methods
+
+```{r}
+res <- mr(dat)
+res
+```
+
+# How to interpret the MR results
+
+## Recommended Workflow for Interpreting MR Results
+
+1. **Run IVW (main analysis)**  
+   - IVW is treated as the primary causal estimate  
+   - Most statistically powerful under valid instrument assumptions  
+
+2. **Check MR-Egger intercept (pleiotropy test)**  
+   - Tests for directional horizontal pleiotropy  
+   - A significant intercept suggests IVW may be biased  
+
+3. **Compare MR-Egger slope with IVW**  
+   - Large disagreement suggests pleiotropy or invalid instruments  
+   - Agreement supports the IVW estimate  
+
+4. **Compare Weighted Median with IVW**  
+   - Weighted Median is robust if ≥50% of instruments are valid  
+   - Similar estimates strengthen confidence in causality  
+
+5. **Use consistency across methods as evidence**  
+   - When IVW, MR-Egger slope, and Weighted Median point in the same direction,  
+     the causal inference is more reliable  
+   - Disagreement indicates uncertainty and the need for cautious interpretation
+
+
+
+## Disadvantages of MR: pleiotropic effect 
+
+for example in our case that these selected SNP could have effect on the outcome not based on CRYAB pathway but other pathway that is why we need to cautious about this effect AKA horizontal effect 
+
+## Using MR egger to average of this effect 
+
+Intercept
+funel plot
+
+Correct Interpretation in Your CRYAB Study
+
+Scenario A: Intercept not significant
+- Little evidence of directional pleiotropy
+- IVW result likely reliable
+- MR-Egger supports IVW
+
+Scenario B: Intercept significant
+- Directional pleiotropy present
+- IVW may be biased
+- MR-Egger suggests CRYAB inference is uncertain
+
+
+MR tutorial youtube videos:
+https://www.youtube.com/watch?v=_yClRsYCtwU&t=8s
+
+
+
+## Parameters of MR Results: b, SE, and p-value (Beginner Guide)
+
+explains the key terms you see in Mendelian Randomization (MR) results:
+- **b (beta)**
+- **SE (standard error)**
+- **p-value**
+
+These concepts apply to MR methods such as **IVW**, **MR Egger**, and **Weighted Median**.
+
+
+### 1. What is `b` (Beta)?
+
+Definition
+**`b` (beta)** is the **estimated causal effect**.
+
+It answers the question:
+
+> If the exposure increases by 1 unit, how much does the outcome change?
+
+In MR, this means:
+- Exposure = e.g. gene expression (CRYAB)
+- Outcome = e.g. disease risk
+
+How to interpret `b`
+
+- **b > 0**  
+  → Exposure increases the outcome
+
+- **b < 0**  
+  → Exposure decreases the outcome
+
+- **b ≈ 0**  
+  → No meaningful causal effect
+
+Example:
+
+b = -0.034
+
+
+Interpretation:
+> A 1-unit increase in the exposure is associated with a small decrease in the outcome.
+
+⚠️ Important notes:
+- `b` is an **estimate**, not the true effect
+- The units depend on how exposure and outcome are defined
+  (e.g. SD units, log-odds, etc.)
+
+
+### 2. What is `SE` (Standard Error)?
+
+Definition
+**SE** measures the **uncertainty** of the estimated effect (`b`).
+
+It answers the question:
+
+> How precise is this estimate?
+
+How to interpret `SE`
+
+- **Small SE**  
+  → Estimate is precise (more reliable)
+
+- **Large SE**  
+  → Estimate is noisy (less reliable)
+
+SE depends on:
+- Number of SNPs
+- Strength of instruments
+- Variability in SNP effects
+
+Interpretation:
+> We are fairly confident about the estimated effect because the uncertainty is small.
+
+⚠️ Important:
+- SE does **not** tell you if the effect is real
+- It only tells you how uncertain the estimate is
+
+
+### 3. What is `p-value`?
+
+Definition
+The **p-value** tells you how likely it is to observe your result
+**if there were actually no causal effect**.
+
+It answers the question:
+
+> If the true effect were zero, how surprising is this result?
+
+How to interpret `p-value`
+
+- **p < 0.05**  
+  → Statistically significant  
+  → Evidence against “no effect”
+
+- **p ≥ 0.05**  
+  → Not statistically significant  
+  → Data are compatible with no effect
+
+
+## IVW (Inverse-Variance Weighted) method explaination 
+
+
+**IVW (Inverse-Variance Weighted)** is the **most commonly used** and **primary** method in Mendelian Randomization.
+
+It combines the causal estimates from **all SNPs** into a **single overall estimate**.
+
+Each SNP contributes:
+- More weight if it is **precise** (small variance)
+- Less weight if it is **noisy** (large variance)
+
+In simple terms:
+
+> IVW lets the most reliable SNPs have the strongest influence on the final result.
+
+
+What does IVW estimate?
+
+IVW estimates the **average causal effect** of the exposure on the outcome across all SNPs.
+
+It answers:
+
+> If the exposure increases by 1 unit, how does the outcome change (on average)?
+
+Key assumptions of IVW (very important)
+
+IVW assumes:
+
+1. Each SNP is a **valid instrument**
+   - Affects the exposure
+   - Does not affect the outcome through other pathways
+
+2. There is **no directional horizontal pleiotropy**
+   - Any pleiotropic effects cancel out on average
+
+If these assumptions are met:
+- IVW is **unbiased**
+- IVW is **statistically powerful**
+- IVW is usually treated as the **main result**
+
+When IVW works well
+
+- Many SNPs are used
+- Instruments are strong
+- Pleiotropy is weak or balanced
+
+When IVW may be unreliable
+
+- Strong directional pleiotropy
+- Many invalid instruments
+
+In these cases:
+- IVW estimates may be biased
+- Other MR methods are used as **sensitivity analyses**
+
+
+
+
+
+The IVW (Inverse Variance Weighted) method is usually treated as the
+PRIMARY result in Mendelian Randomization.
+
+In this analysis, IVW shows NO statistically significant causal effect.
+
+However, there is disagreement between different MR methods,
+especially between MR Egger and IVW.
+
+Such disagreement suggests the possibility of
+*horizontal pleiotropy* — meaning some SNPs may affect the outcome
+through pathways other than the exposure.
+
+Therefore, pleiotropy tests (e.g. MR-Egger intercept test)
+should be checked before drawing conclusions.
+
+
+
+
+## Weighted Median 
+
+The **Weighted Median** method is an MR method that gives a causal estimate by taking the **middle (median) SNP effect**, rather than averaging all SNPs.
+
+Why do we need the Weighted Median method?
+
+Some SNPs may be **bad instruments**:
+- They affect the outcome through other pathways
+- They are pleiotropic
+- They distort the average (IVW)
+
+The weighted median method is designed to be **robust to these bad SNPs**.
+
+
+The Key Idea (VERY IMPORTANT)
+
+> **As long as at least 50% of the total SNP weight comes from valid instruments, the weighted median gives a correct estimate.**
+
+This means:
+- Up to ~50% of SNPs can be problematic
+- The method can still work
+
+This is why it’s more robust than IVW.
+
+
+How Weighted Median Works (Intuition)
+
+1. Each SNP gives a causal estimate
+2. SNPs are **weighted** by their precision (like IVW)
+3. Instead of averaging:
+   - The method finds the **weighted middle value**
+
+Think of it like this:
+
+- IVW = average opinion
+- Weighted Median = middle opinion
+
+
+How to Interpret the Weighted Median Result
+
+- If the weighted median result is:
+  - Similar to IVW → strong support
+  - Different from IVW → possible pleiotropy
+
+It often sits **between IVW and MR-Egger**.
+
+
+Strengths of the Weighted Median Method
+
+- Robust to pleiotropy
+- Less sensitive to outliers
+- More reliable than IVW when some SNPs are invalid
+
+
+You should **compare all three**, not rely on one alone.
+
+
+```{r}
+# VW is usually your primary result - shows no significant causal effect
+#
+# The disagreement between methods (especially MR Egger vs IVW) suggests possible horizontal pleiotropy
+#
+# You need to check the pleiotropy test to understand if there's directional pleiotropy affecting your results
+
+mr_method_list()
+mr(dat, method_list = c("mr_egger_regression","mr_ivw","mr_weighted_median"))
+
+# 👨‍🍳 The Pizza Chef Investigation
+# Imagine you want to know: "Does adding more cheese make pizza taste better?"
+#
+# You ask 391 pizza chefs the same question, but you use different methods to count their votes:
+#
+# Method 1: MR Egger - The "Skeptical Judge" 🧐
+# Your result: b = -0.113, pval = 0.000000000378
+#
+# What it means: This method is VERY skeptical怀疑.
+# It assumes some chefs might be biased (maybe they own cheese factories!).
+#
+# The verdict: "YES, more cheese definitely makes pizza worse!"
+#
+# It found a strong effect, but it's super cautious about cheating.
+#  该研究发现显著效果，但对作弊行为持高度谨慎态度。
+#
+# Method 2: Inverse Variance Weighted (IVW) - The "Democracy Method" 🗳️
+# Your result: b = -0.0018, pval = 0.712
+#
+# What it means: 这是主要方法。
+# Every chef gets a vote, but experienced chefs get more say.
+#
+# The verdict: "No, more cheese doesn't really affect pizza taste."
+#
+# The effect is so tiny it's basically zero.
+# Most chefs agree: cheese doesn't matter much.
+#
+# Method 3: Weighted Median - The "Middle Ground" ⚖️
+# Your result: b = -0.034, pval = 0.000000535
+#
+# What it means: This method finds the "middle opinion" - what the average chef thinks.
+#
+# The verdict: "YES, more cheese makes pizza slightly worse!"
+#
+# It found a small but clear effect.
+
+
+# The Big Picture:
+#   IVW (Democracy): Says "No effect" ← This is your main answer
+#
+# Other methods: Say "Small effect" or "Strong effect"
+#
+# Why Different Answers?
+#   Think of it like this:
+#
+#   Some chefs might be cheese lovers (biased toward saying cheese helps)
+#
+# Some might be health nuts (biased toward saying cheese hurts)
+#
+# IVW tries to balance all opinions to find the truth
+```
+
+# Step3：sensitivity analysis
+
+## Leave-One-Out (LOO) analysis
+**Leave-One-Out (LOO) analysis** is a **robustness and sensitivity check**.
+
+It tests whether a result depends **too strongly on one single data point**.
+
+In Mendelian Randomization (MR), that data point is a **single SNP**.
+
+**Leave-One-Out analysis tests whether an MR conclusion is robust or driven by a single influential SNP.**
+
+
+## How LOO Works (Conceptual)
+
+LOO repeatedly:
+1. Removes one SNP
+2. Re-runs the MR analysis
+3. Records the new causal estimate
+
+This is done once for **each SNP**.
+
+The collection of results shows how sensitive the analysis is to individual SNPs.
+
+
+```{r}
+# 🎯 Why This Matters
+# Good (No Heterogeneity): Like getting the same answer from everyone - you're confident!
+# Bad (Heterogeneity): Like getting different answers from everyone - you're confused!
+
+mr_heterogeneity(dat)
+# use specific methods
+mr_heterogeneity(dat, method_list = c("mr_egger_regression","mr_ivw","mr_weighted_median"))
+
+# Your SNPs are like 391 friends who all agree: "This exposure doesn't affect ovarian cancer survival."
+# Since they all give consistent answers, you can trust this conclusion!
+
+
+
+
+# ...use the fixed effects meta-analyis method
+
+# What is meta-analysis in MR?
+#   Meta-analysis = combining multiple estimates (from SNPs or from several studies) into one overall effect.
+# In MR, IVW is basically a type of meta-analysis across many SNPs.
+
+# Fixed effects meta-analysis:
+#   Assumes every SNP (or every study) is estimating the exact same true causal effect.
+# Differences between SNP estimates are only because of random chance (“sampling error”),
+# not because the true effects differ.
+# Result = single pooled estimate → assumes “one true effect for all”.
+
+# When you would choose fixed effects:
+# In MR (TwoSampleMR package), you often choose fixed effects vs. random effects based on heterogeneity test results:
+#
+# If heterogeneity p > 0.05 → means differences between SNPs are small → choose fixed effects model.
+# If heterogeneity p < 0.05 → means there’s variability between SNPs beyond random chance → use random effects model (allows more variation).
+
+res_single <- mr_singlesnp(dat, single_method = "mr_meta_fixed")
+res_single
+
+
+# ...use maximum likelihood method
+
+# Yes ✔️ — ML can be the better choice if:
+#
+#   You have weaker instruments (low F-stat)
+# Your exposure or outcome betas are noisy (big SE)
+# You want maximum precision or plan to do likelihood ratio tests
+# No ❌ — ML won’t help much if:
+#
+#   You have very strong, precise SNPs
+# Large sample size
+# Minimal measurement error → in this case, Wald and ML give almost the same number
+
+res_single <- mr_singlesnp(dat, all_method = "mr_two_sample_ml")
+res_single
+
+# Leave one out analyis
+res_loo <- mr_leaveoneout(dat)
+
+```
+
+# 生成图表
+
+
+# 1.Scatter plot
+```{r}
+
+res <- mr(dat)
+head(res)
+scatterplot <- mr_scatter_plot(res,dat)
+scatterplot
+
+# Could also specify the method list
+res <- mr(dat, method_list = c("mr_egger_regression","mr_ivw","mr_weighted_median"))
+scatterplot <- mr_scatter_plot(res,dat)
+
+scatterplot[[1]]
+
+length(scatterplot)
+```
+
+# 2.Forest plot
+
+## What Is a Forest Plot?
+
+A **forest plot** shows:
+- The causal effect estimate from **each individual SNP**
+- Along with the **overall MR estimate**
+Each SNP is treated like a “mini-study”.
+
+The vertical line at 0
+
+- This line represents **no causal effect**
+- If a SNP’s confidence interval crosses 0:
+  - That SNP alone does not show a clear effect
+
+Good scenario (what you want) ✅
+
+- Most SNP estimates:
+  - Are in a similar direction
+  - Cluster around the overall estimate
+- No extreme outliers
+
+Interpretation:
+> SNPs are consistent → MR result is reliable
+
+ Warning signs ❌
+
+- SNP estimates are spread widely
+- Some SNPs have effects in opposite directions
+- One or two SNPs are far from the rest
+
+Interpretation:
+> Possible heterogeneity or pleiotropy
+
+```{r}
+
+res_single <- mr_singlesnp(dat)
+forestplot <- mr_forest_plot(res_single)
+forestplot
+
+
+```
+
+# 3.Leave one out plot
+
+```{r}
+res_loo <- mr_leaveoneout(dat)
+leaveoneout <- mr_leaveoneout_plot(res_loo)
+leaveoneout
+```
+
+# 4. Funnel plot
+
+A **funnel plot** is a **diagnostic plot** used to assess:
+
+- Directional horizontal pleiotropy
+- Asymmetry in SNP effects
+- Whether some SNPs behave differently from others
+
+
+X-axis: Causal effect estimate (`b`)
+- Each point represents one SNP’s causal estimate
+- Left → negative effect
+- Right → positive effect
+- Center (0) → no effect
+
+Y-axis: Precision of the SNP estimate
+- Often shown as:
+  - `1 / SE` (inverse standard error), or
+  - Standard error (SE)
+- SNPs at the top:
+  - More precise
+- SNPs at the bottom:
+  - Less precise
+
+
+Ideal scenario: Symmetric funnel ✅
+
+- SNPs are evenly distributed on both sides of the mean effect
+- More precise SNPs cluster near the top
+- Less precise SNPs spread out evenly at the bottom
+
+Interpretation:
+> Pleiotropic effects are likely balanced  
+> IVW assumptions are reasonable
+
+Problematic scenario: Asymmetric funnel ❌
+
+- SNPs cluster more on one side
+- One “tail” is longer or denser
+- The funnel leans left or right
+
+Interpretation:
+> Directional pleiotropy may be present  
+> Some SNPs may bias the MR result
+
+
+
+```{r}
+res_single <- mr_singlesnp(dat)
+funnelplot <- mr_funnel_plot(res_single)
+funnelplot
+```
+# 5. Converting Log Odds Ratios to Odds Ratios in MR (easy for human interpretation)
+
+Odds = chance it happens ÷ chance it does NOT happen
+
+Why This Conversion Is Needed
+
+In Mendelian Randomization (and many GWAS results):
+
+- Effect estimates (`β`, or `b`) are often reported as **log odds ratios**
+
+Log odds are:
+- Useful for computers and statistics
+- Hard for humans to understand ❌
+
+So we convert them into **Odds Ratios (ORs)**, which are **much easier to interpret**.
+
+
+
+This section explains what the following values mean:
+
+- `or`
+
+- `or_lci95` 
+the **LOWEST reasonable effect**
+> “I’m pretty sure the effect is **not smaller than this**.”
+
+- `or_uci95`
+the **HIGHEST reasonable effect**
+> “I’m pretty sure the effect is **not bigger than this**.”
+
+
+What is `or`?
+
+**`or` (Odds Ratio)** is the main effect estimate.
+
+It tells you:
+
+> How the odds of the outcome change when the exposure increases.
+
+How to interpret `or`
+
+- `or = 1`  
+  → No effect (odds do not change)
+
+- `or > 1`  
+  → Higher odds of the outcome (higher risk)
+
+- `or < 1`  
+  → Lower odds of the outcome (protective effect)
+  
+  
+Imagine you say:
+
+“I don’t know the exact answer,
+but I’m pretty confident it’s somewhere between A and B.”
+
+That range (A to B) is the confidence interval.
+
+or_lci95 = lowest reasonable value
+
+or_uci95 = highest reasonable value
+
+
+
+Example 
+OR = 0.90
+95% CI = 0.70 – 1.10
+
+
+This means:
+
+- 0.70 → the effect could be **quite protective**
+- 1.10 → the effect could be **slightly harmful**
+- 0.90 → your *best guess* in the middle
+
+So your honest conclusion is:
+
+> “The true effect is probably somewhere between helpful and slightly harmful — I’m not sure.”
+
+
+✅ The BEST scenario (in plain English)
+
+The best scenario is when:
+
+The range is small
+→ You are confident (not much uncertainty)
+
+Both ends of the range are on the same side of 1
+→ The direction of the effect is clear
+
+
+```{r}
+dim(res)
+```
+one row per MR method
+
+```{r}
+res_or <- generate_odds_ratios(res)
+```
+
+```{r}
+dim(res_or)
+```
+
+
+```{r}
+# Show all the dataframe
+head(res_or)
+
+```
+
+```{r}
+# Only show the or results 
+head(res_or[, c("or", "or_lci95", "or_uci95")])
+
+```
+
+
+
+
