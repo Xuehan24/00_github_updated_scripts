@@ -873,16 +873,10 @@ if (file.exists(pdf_file)) {
 regulons <- rownames(readRDS("pyscenic_full_output/auc_matrix_matched.Rds"))
 
 ```
+
 ```{r}
 auc <- readRDS("pyscenic_full_output/auc_matrix_matched.Rds")
 sce <- readRDS("pyscenic_full_output/seurat_matched.Rds")
-
-
-
-
-
-```
-```{r}
 
 ```
 

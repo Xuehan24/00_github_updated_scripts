@@ -154,6 +154,13 @@ data_matrix <- read.csv(
 
 count_matrix <- t(data_matrix)
 count_matrix <- as.matrix(count_matrix)
+
+build_loom(
+  file.path(output_path, "sample_correct.loom"),
+  dgem   = count_matrix,
+  title  = "SCENIC_analysis",
+  genome = "hg38"
+)
 ```
 
 
@@ -176,12 +183,7 @@ c("STAT1", "IRF1", "JUN", "FOS", "NFKB1", "RELA", "MYC", "TP53", "HIF1A", "EGR1"
 
 
 ```{r}
-build_loom(
-  file.path(output_path, "sample_correct.loom"),
-  dgem   = count_matrix,
-  title  = "SCENIC_analysis",
-  genome = "hg38"
-)
+
 ```
 
 
