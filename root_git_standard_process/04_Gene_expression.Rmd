@@ -1,0 +1,353 @@
+---
+title: "Check_gene_expression"
+author: "Xuehan Li"
+date: "2026-02-24"
+output: html_document
+---
+# Check path 
+
+```{r}
+getwd()
+```
+
+# Load seurat object 
+
+```{r}
+sce.Tcells <- readRDS("/mnt/home/lixuehan/Sce_Project/GJ24141/03_Tcell/sce_Tcells_res04_clusters_final_annotated.rds")
+```
+
+```{r}
+sce.mye <- readRDS("/mnt/home/lixuehan/Sce_Project/GJ24141/08_Myeloids/sce_Mye_cells_res01_clusters_final_annotated.rds")
+```
+
+```{r}
+table(sce.mye$cell_type, sce.mye$type)
+```
+
+
+## Subset epi to a new seurat object
+```{r}
+sce.celltype <- readRDS("/mnt/home/lixuehan/Sce_Project/GJ24141/02_Celltype_anno/sce_celltype_annotated.rds")
+```
+
+```{r}
+table(sce.celltype$cell_type)
+```
+
+```{r}
+sce.epi <- subset(
+  sce.celltype,
+  subset = cell_type == "Epithelial cells"
+)
+```
+
+```{r}
+table(Idents(sce.epi))
+```
+
+
+```{r}
+saveRDS(
+  sce.epi,
+  file = "sce_Epi.rds"
+)
+
+```
+
+
+# Load the functions 
+
+
+## Gene expression
+```{r}
+source("/mnt/home/lixuehan/00_github_updated_scripts/root_git_functions/gene_expression_violins.R")
+```
+
+## AUCscore
+```{r}
+source("/mnt/home/lixuehan/00_github_updated_scripts/root_git_functions/score_signatures_AUCell_heatmap.R")
+```
+
+## TcellsSI score 
+```{r}
+source("/mnt/home/lixuehan/00_github_updated_scripts/root_git_functions/score_TcellSI.R")
+```
+
+```{r}
+sce.Tcells <- run_Tcell_AUCell_state_analysis(
+  seurat_obj     = sce.Tcells,
+  group_col      = "type",
+  celltype_col   = "cell_type",
+  compare_groups = NULL,  # add this if have more than two treatments for wilcox comparision
+  species        = "human",
+  output_prefix  = "Tcell_State"
+)
+```
+
+
+# Genes
+
+```{r}
+T_cell_list <- list(
+Quiescence = c("Btg2","Klf2","Foxp1","Runx1","Myc"),
+Regulating = c("Tnfrsf9","Tnfrsf18","Entpd1","Ikzf4","Lrrc32",
+               "Ikzf2","Stat5a","Foxp3","Cd4"),
+Proliferation = c("Mki67","Tyms","Ttk","Cks1b","Brip1","Gins2",
+                  "Cks2","Anln","Cd4","Cd8a","Cd8b",
+                  "Cd3g","Cd3d","Cd3e","Cd247"),
+Helper = c(
+  "Lta","Tnf","Il2","Il18","Tbx21","Ltbr","Cxcr3","Ifng",
+  "Klrd1","Havcr2","Dpp4","Tnfsf11","Ccr5","Ifngr1",
+  "Stat1","Stat4","Ccr4","Ccr6","Gzmk","Parp8",
+  "Pvrig","Slc4a10","Tgfb1","Stat3","Rora","Rorc",
+  "Il22","Il21","Il17f","Il17a","Icos","Cxcr5",
+  "Bcl6","Cxcl13","Pdcd1","Batf","Klrb1","Map4k1"
+),
+Cytotoxicity = c("Gzmb","Gzmh","Gzmk","Gzma","Prf1"),
+Progenitor_exhaustion = c("Ctla4","Pdcd1","Tcf7","Il7r","Ccr7"),
+Terminal_exhaustion = c("Cxcl13","Entpd1","Gzmb","Pdcd1"),
+Senescence = c("Cd3e","Klrg1","Cdkn2a")
+)
+
+```
+
+Convert the T cell gene list to capital 
+```{r}
+T_cell_list <- lapply(T_cell_list, function(x) unique(toupper(x)))
+
+```
+
+
+```{r}
+table(sce.Tcells$type)
+```
+```{r}
+table(sce.Tcells$cell_type)
+```
+
+
+
+
+
+# AUCell heatmap
+
+
+
+```{r}
+res <- score_signatures_AUCell_heatmap(
+  seurat_obj   = sce.Tcells,          # Seurat object
+  gene_sets    = T_cell_list,    # signature list
+  cluster_col  = "cell_type",         # column defining macrophage subtypes
+  treatment_col = "type",             # treatment condition
+  species      = "human",
+  scale_heatmap = TRUE
+)
+```
+
+
+## Calcualte for the TcellSI score 
+
+```{r}
+sce.Tcells <- run_Tcell_AUCell_state_analysis(
+  seurat_obj     = sce.Tcells,
+  group_col      = "type",
+  celltype_col   = "cell_type",
+  compare_groups = NULL,
+  species        = "human",
+  output_prefix  = "Tcell_State"
+)
+
+
+```
+
+
+# Subset the Tcell subtype to different seurat obejct 
+
+```{r}
+sce.CD8_GZMB_Cytotoxic_T <- subset(
+  sce.Tcells,
+  subset = cell_type == "CD8_GZMB_Cytotoxic_T"
+)
+```
+
+
+```{r}
+sce.Treg <- subset(
+  sce.Tcells,
+  subset = cell_type == "Treg"
+)
+
+```
+
+```{r}
+saveRDS(
+  sce.CD8_GZMB_Cytotoxic_T,
+  file = "sce_CD8_GZMB_Cytotoxic_T.rds"
+)
+```
+
+
+```{r}
+saveRDS(
+  sce.Treg,
+  file = "sce_Treg.rds"
+)
+
+```
+
+
+
+# Vln plot of cytoxic for cell type GZMK
+
+```{r}
+Terminal_exhaustion = c("Cxcl13","Entpd1","Gzmb","Pdcd1")
+```
+```{r}
+Terminal_exhaustion <- toupper(Terminal_exhaustion)
+
+```
+```{r}
+Terminal_exhaustion
+```
+
+```{r}
+table(sce.CD8_GZMB_Cytotoxic_T$cell_type, sce.CD8_GZMB_Cytotoxic_T$type)
+```
+
+### Combined
+```{r}
+create_gene_expression_violins(
+  seurat_obj     = sce.CD8_GZMB_Cytotoxic_T,
+  gene_list      = Terminal_exhaustion,
+  file_tag       = "Terminal_exhaustion",
+  genes_per_page = "combined",
+  pdf_width  = 8,
+  pdf_height = 10,
+  
+)
+```
+
+### Splited
+```{r}
+create_gene_expression_violins(
+  seurat_obj     = sce.CD8_GZMB_Cytotoxic_T,
+  gene_list      = Terminal_exhaustion,
+  file_tag       = "Terminal_exhaustion",
+  pdf_width  = 8,
+  pdf_height = 6,
+  
+)
+```
+
+
+# Check the cellchat genes 
+```{r}
+macro_cellchat <- c("CD74", "CD44", "CCR1", "FPR3")
+```
+
+```{r}
+table(sce.mye$cell_type)
+```
+
+
+```{r}
+create_gene_expression_violins(
+  seurat_obj     = sce.mye,
+  gene_list      = macro_cellchat,
+  subcluster_var = "cell_type",
+  file_tag       = "macro_cellchat",
+  pdf_width  = 8,
+  pdf_height = 6,
+  
+)
+```
+```{r}
+table(sce.Tcells$cell_type)
+```
+
+```{r}
+sce.CD8_NK <- subset(
+  sce.Tcells,
+  subset = cell_type %in% c(
+    "CD8_GZMK_T",
+    "CD8_GZMB_Cytotoxic_T",
+    "CD8_MKI67_Cycling_T",
+    "NK_cells"
+  )
+)
+
+```
+
+
+```{r}
+Tcells_cellchat <- c("MIF","CCL5","ANXA1")
+```
+
+```{r}
+create_gene_expression_violins(
+  seurat_obj     = sce.CD8_NK,
+  gene_list      = macro_epi_cellchat,
+  subcluster_var = "cell_type",
+  file_tag       = "Tcells_cellchat",
+  pdf_width  = 8,
+  pdf_height = 10,
+  
+)
+```
+
+## Macro to epi
+
+```{r}
+create_gene_expression_violins(
+  seurat_obj     = sce.mye,
+  gene_list      = "SPP1",
+  subcluster_var = "cell_type",
+  file_tag       = "macro_epi_cellchat",
+  pdf_width  = 6,
+  pdf_height = 6,
+  
+)
+```
+
+```{r}
+epi_features <- c("ITGAV", "ITGB1", "CD44")
+```
+
+```{r}
+create_gene_expression_violins(
+  seurat_obj     = sce.epi,
+  gene_list      = epi_features,
+  file_tag       = "macro_epi_cellchat",
+  genes_per_page = "combined",
+  pdf_width  = 10,
+  pdf_height = 6,
+  
+)
+```
+```{r}
+create_gene_expression_violins(
+  seurat_obj     = sce.epi,
+  gene_list      = "MIF",
+  file_tag       = "epi_T_cellchat",
+  pdf_width  = 6,
+  pdf_height = 6,
+  
+)
+```
+
+```{r}
+epi_T_cellchat <- c("CD74", "CD44", "CXCR4")
+```
+
+```{r}
+create_gene_expression_violins(
+  seurat_obj     = sce.CD8_NK,
+  gene_list      = epi_T_cellchat,
+  file_tag       = "epi_T_cellchat",
+  subcluster_var = "cell_type",
+  pdf_width  = 6,
+  pdf_height = 10,
+  
+)
+```
+

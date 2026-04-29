@@ -1,0 +1,458 @@
+---
+title: "GJ24141_Generate_Analysed_Cellchat"
+author: "Xuehan Li"
+date: "2025-02-04"
+output: html_document
+---
+# Setup
+
+## Directory
+**This depends one where the notebook is in and it you setwd it only work for specific code chunks, so for notebook setting directory is simple just put the notebook in that directory**
+```{r}
+getwd()
+```
+
+
+## Prepare the Seurat object 
+
+### Load the original object
+## Load the packages
+
+```{r}
+required_pkgs <- c(
+  "Seurat", "dplyr", "tidyr", "tibble",
+  "CellChat", "future",
+  "ggplot2", "patchwork", "pheatmap",
+  "ComplexHeatmap", "circlize",
+  "uwot", "NMF", "ggalluvial",
+  "scales", "grid", "gridExtra"
+)
+
+missing_pkgs <- required_pkgs[!sapply(required_pkgs, requireNamespace, quietly = TRUE)]
+
+if (length(missing_pkgs) > 0) {
+  stop("Missing required packages: ", paste(missing_pkgs, collapse = ", "))
+}
+
+invisible(lapply(required_pkgs, library, character.only = TRUE))
+
+``` 
+
+```{r}
+sce_subtype_ident <- readRDS("/mnt/home/lixuehan/Sce_Project/GJ24141/sce_celltype_with_subtype.rds")
+
+```
+
+
+```{r}
+sce_subtype_ident$cell_type <- as.character(Idents(sce_subtype_ident))
+
+```
+
+```{r}
+table(sce_subtype_ident$cell_type)
+```
+
+
+
+# STEP: Subset the cells
+
+We subset the full object using cell_type_refined to keep all macrophage subclusters and two specific T/NK populations in a single object.
+
+```{r}
+
+sce.subset <- subset(
+  sce_subtype_ident,
+  subset = cell_type %in% c(
+    "Epithelial cells",
+    "T cells",
+    "Myeloid cells"
+  )
+)
+
+
+```
+
+```{r}
+table(Idents(sce.subset))
+``````{r}
+table(sce.subset$cell_subtype)
+```
+```{r}
+colnames(sce.subset@meta.data)
+```
+## Clean this object to only sub cluster names 
+```{r}
+sce.subset$cell_type <- sce.subset$cell_subtype
+
+```
+
+```{r}
+sce.subset$cell_subtype <- NULL
+sce.subset$subtype_refined <- NULL
+```
+
+```{r}
+colnames(sce.subset@meta.data)
+
+```
+```{r}
+Idents(sce.subset) <- "cell_type"
+
+```
+
+```{r}
+table(Idents(sce.subset))
+
+```
+
+```{r}
+table(sce.subset$cell_type, sce.subset$type)
+```
+```{r}
+sce.subset
+```
+
+!!! Do not run when this with *one subcluster-type is 0 cells inside* which cause the factor problem NC Bi_PD1 RT_PD1 RT_Bi_PD1 Tumor cells 19201 17744 17306 13893 Macrophages 6052 9218 9348 9288 CAF 1636 1847 310 489 T cells 1365 1722 695 261 Fibroblasts 62 41 571 359 DCs 157 125 10 9 B cells 86 132 5 0 Do not run object like this
+
+**Because of it have 0 cell in one type this would cause error**
+
+
+### Subset the object to 7000 cells
+
+# Subset the T cells used in 
+
+```{r}
+keep_subtypes <- c(
+  "Treg",
+  "CD8_GZMB_Cytotoxic_T",
+  "CD8_GZMK_T",
+  "NK_cells",
+  "VCAN_Mono",
+  "SELENOP_TAM",
+  "GPR183_DC",
+  "Epithelial cells"
+)
+
+```
+
+```{r}
+sce.subset <- subset(
+  sce.subset,
+  subset = cell_type %in% keep_subtypes
+)
+
+```
+
+```{r}
+table(Idents(sce.subset))
+```
+
+# STEP: Save the refined RDS file 
+```{r}
+saveRDS(
+  sce.subset,
+  file = "/mnt/home/lixuehan/Sce_Project/GJ24141/09_Cellchat_T_mye_epi/GJ24141_sce_T_mye_epi.rds"
+)
+
+```
+
+```{r}
+
+source("/mnt/home/lixuehan/00_github_updated_scripts/root_git_functions/subset_seurat_proportional.R")
+
+```
+
+
+```{r}
+cat("Creating proportional subset with all clusters...\n")
+sce.subset <- subset_seurat_proportional(seurat_obj = sce.subset,
+                                         target_cells = 6000,
+                                         min_cluster_size = 1200)
+```
+
+```{r}
+table(sce.subset$cell_type, sce.subset$type)
+
+```
+```{r}
+saveRDS(sce.subset,
+        file = "sce_cellchat_T_mye_epi.rds")
+```
+ 
+```{r}
+sce.subset <- read_rds("sce_cellchat_T_mye_epi.rds")
+```
+
+```{r}
+sce.subset
+```
+
+# ！！！set the treatment type order
+```{r}
+type <- c("NR", "R")
+type <- type[type %in% unique(sce.subset$type)]
+
+```
+
+
+
+# Create the Cellchat object
+
+```{r}
+# Crea`Idents<-`()# Create CellChat object using Idents
+cellchat_cellchat <- createCellChat(object = sce.subset, # Do not change it here 
+                                    group.by = "cell_type",  
+                                    assay = "RNA")
+
+cellchat <- cellchat_cellchat
+
+cellchat
+```
+Check group levels
+
+```{r}
+levels(cellchat@idents)
+
+```
+
+```{r}
+### ===============================
+### Enforce treatment order (FIX)
+### ===============================
+
+# Desired biological order (NR vs R)
+treatment_order <- c("NR", "R")
+
+# Get treatments actually present in the data, but keep desired order
+type <- treatment_order[treatment_order %in% unique(sce.subset$type)]
+
+# CHECKING STEP (IMPORTANT)
+print("Treatment processing order (FINAL):")
+print(type)
+```
+
+!!! concern about is it human or mice 
+```{r}
+### ===============================
+### CellChat database setup
+### ===============================
+
+cellchat_db <- CellChatDB.human
+showDatabaseCategory(cellchat_db)
+
+cellchat_db_subset <- subsetDB(
+  cellchat_db,
+  search = "Secreted Signaling",
+  key = "annotation"
+)
+
+### ===============================
+### Initialize CellChat list
+### ===============================
+
+cellchat_list <- list()
+
+
+```
+
+
+```{r}
+### ===============================
+### Create CellChat objects per treatment (NR / R)
+### ===============================
+
+for (treatment in type) {
+
+  message("Processing: ", treatment)
+
+  # cells for this treatment
+  cell_subset <- rownames(cellchat@meta)[cellchat@meta$type == treatment]
+
+  # subset expression + metadata
+  subset_data <- cellchat@data[, cell_subset, drop = FALSE]
+  subset_meta <- cellchat@meta[cell_subset, , drop = FALSE]
+
+  # sanity checks
+  message("Cell types in subset:")
+  print(table(subset_meta$cell_type))
+  message("Number of cells: ", ncol(subset_data))
+
+  # create CellChat object
+  cellchat_obj <- createCellChat(
+    object   = subset_data,
+    meta     = subset_meta,
+    group.by = "cell_type"
+  )
+
+  # assign DB immediately
+  cellchat_obj@DB <- cellchat_db_subset
+
+  # store
+  cellchat_list[[treatment]] <- cellchat_obj
+}
+
+```
+
+
+```{r}
+### ===============================
+### Run CellChat analysis per treatment
+### ===============================
+
+future::plan("sequential")
+
+for (treatment in names(cellchat_list)) {
+
+  message("=== Analyzing ", treatment, " ===")
+
+  current_cellchat <- cellchat_list[[treatment]]
+
+  ## -------------------------------
+  ## FIX 1: enforce signaling genes
+  ## -------------------------------
+  current_cellchat <- subsetData(
+    current_cellchat,
+    features = rownames(current_cellchat@data)
+  )
+
+  ## -------------------------------
+  ## FIX 2: safety guard
+  ## -------------------------------
+  if (is.null(current_cellchat@data.signaling) ||
+      nrow(current_cellchat@data.signaling) == 0) {
+
+    message("Skipping ", treatment, ": no signaling genes after subsetting")
+    next
+  }
+
+  ## -------------------------------
+  ## Overexpression analysis
+  ## -------------------------------
+  current_cellchat <- identifyOverExpressedGenes(current_cellchat)
+  current_cellchat <- identifyOverExpressedInteractions(current_cellchat)
+
+  ## -------------------------------
+  ## Communication probability
+  ## -------------------------------
+  tryCatch({
+
+    current_cellchat <- computeCommunProb(
+      current_cellchat,
+      type = "triMean"
+    )
+
+    current_cellchat <- filterCommunication(
+      current_cellchat,
+      min.cells = 10
+    )
+
+    current_cellchat <- computeCommunProbPathway(current_cellchat)
+    current_cellchat <- aggregateNet(current_cellchat)
+
+    message(treatment, " network counts:")
+    print(current_cellchat@net$count)
+
+    message(treatment, " network weights:")
+    print(current_cellchat@net$weight)
+
+  }, error = function(e) {
+
+    message("Error in ", treatment, ": ", e$message)
+    message("Retrying with relaxed parameters...")
+
+    current_cellchat <- computeCommunProb(
+      current_cellchat,
+      type = "truncatedMean",
+      trim = 0.1,
+      raw.use = TRUE
+    )
+
+    current_cellchat <- filterCommunication(
+      current_cellchat,
+      min.cells = 5
+    )
+  })
+
+  ## update list
+  cellchat_list[[treatment]] <- current_cellchat
+}
+
+
+### ===============================
+### Save all objects
+### ===============================
+
+save.image(file = "All_Analysis_Objects.RData")
+```
+
+
+```{r}
+### ===============================
+### Final checks & merging
+### ===============================
+
+print("Final check - cell types in first object:")
+print(unique(cellchat_list[[1]]@meta$ident))
+```
+
+
+```{r}
+has_network <- sapply(cellchat_list, function(x) !is.null(x@net))
+print("Objects with network data:")
+print(has_network)
+```
+# Simple check if the cellchat is runned properly 
+without using in the real analysis 
+
+```{r}
+if (sum(has_network) >= 2) {
+
+  print("Merging objects for comparison...")
+
+  cellchat_merged <- mergeCellChat(
+    cellchat_list[has_network],
+    add.names = names(cellchat_list)[has_network]
+  )
+
+  pdf("CellChat_comparison_plots.pdf", width = 12, height = 8)
+
+  gg1 <- compareInteractions(
+    cellchat_merged,
+    show.legend = FALSE,
+    measure = "count"
+  )
+  print(gg1)
+
+  gg2 <- compareInteractions(
+    cellchat_merged,
+    show.legend = FALSE,
+    measure = "weight"
+  )
+  print(gg2)
+
+  netVisual_diffInteraction(
+    cellchat_merged,
+    comparison = c(1, 2)
+  )
+
+  dev.off()
+  print("Comparison plots saved")
+}
+```
+
+
+```{r}
+
+
+```
+
+# Clean up to reopen
+
+```{r}
+dev.off()
+rm(list = ls(all.names = TRUE)) # will clear all objects including hidden objects
+gc() # free up memory and report the memory usage
+cat("\014")
+
+```

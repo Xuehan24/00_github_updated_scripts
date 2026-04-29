@@ -1,0 +1,376 @@
+---
+title: "Cell_gene_list"
+author: "Xuehan Li"
+date: "2026-02-09"
+output: html_document
+---
+
+Most basic cell markers
+
+```{r}
+###1.BASIC####
+#每个元素的名称代表一种细胞类型，对应的值是该细胞类型的标记基因列表 
+basic.marker <- list(
+
+  DC = c(
+    "CD74", "HLA-DPA1", "HLA-DPB1", "CLEC9A",
+    "THBD", "CLEC10A", "CD1C", "AXL",
+    "SIGLEC6", "IL3RA", "MZB1"
+  ),
+
+  T = c(
+    "CD3D", "CD3E", "CD3G", "CD4",
+    "CD8A", "CD8B", "FOXP3",
+    "TRGV9", "TRAV1-2"
+  ),
+
+  NK = c(
+    "NKG7", "GNLY", "FGFBP2", "SPON2",
+    "FCER1G", "NCAM1", "KLRC1", "XCL2"
+  ),
+
+  B = c(
+    "MS4A1", "CD27", "IGHD",
+    "IGHM", "TCL1A", "FCRL5"
+  ),
+
+  plasma = c(
+    "JCHAIN", "TNFRSF17", "ITM2C"
+  ),
+
+  platelet = c(
+    "ITGA2B", "PF4", "TUBB1",
+    "PPBP", "GP1BB", "NRGN"
+  )
+)
+
+```
+
+# NK
+
+```{r}
+# Define marker genes for different NK cell types
+markers.NK <- c(
+    "CD3D", "CD3E", "CD3G", "CD4",
+    "CD8A", "CD8B", "IFI6", "IFI44L",
+    "PPBP", "GP1BB", "MKI67",
+    "STMN1", "RRM2"
+  )
+
+NK = c(
+    "TYROBP", "CD247", "NKG7",
+    "GNLY", "KLRD1", "KLRF1", "GZMB"
+  )
+
+NK_CD16 = c(
+    "FCGR3A", "FGFBP2", "SPON2",
+    "FCER1G", "KLRC2"
+  )
+
+NK_CD56 = c(
+    "NCAM1", "KLRC1", "XCL1", "XCL2"
+  )
+```
+
+# T / NK / ILC / dnT marker gene list
+
+```{r}
+# T, NK, ILC, dnT combined marker list
+marker_genes_T_NK <- list(
+
+  T_core = c(
+    "CD3D", "CD3E", "CD3G", "CD4", "CD8A", "CD8B"
+  ),
+
+  Tregs = c(
+    "FOXP3", "CTLA4", "TCF7", "HLA-DRB1"
+  ),
+
+  gdT = c(
+    "TRDC", "TRGV9", "TRDV2", "TRDV1", "TRDV3"
+  ),
+
+  MAIT = c(
+    "TRAV1-2", "NCR3", "SLC4A10"
+  ),
+
+  ILC = c(
+    "SOX4", "TNFRSF18", "LINC01229", "TTLL10", "KIT"
+  ),
+
+  dnT = c(
+    "FXYD2", "AC004585.1", "NUCB2",
+    "PTPN3", "MIR4422HG"
+  ),
+
+  T_common = c(
+    "CCR7", "SELL", "LEF1", "IL7R",
+    "ITGB1", "KLRB1", "CCL5",
+    "GZMK", "GZMB", "GZMH",
+    "GZMA", "CST7"
+  ),
+
+  NK = c(
+    "NKG7", "GNLY", "TYROBP", "FCGR3A",
+    "FGFBP2", "SPON2", "FCER1G",
+    "NCAM1", "KLRC1", "XCL2"
+  ),
+
+  cycling_IFN_platelet = c(
+    "MKI67", "STMN1", "RRM2",
+    "PPBP", "GP1BB",
+    "IFI6", "IFI44L", "MX1", "IFIT3"
+  )
+)
+
+```
+
+
+# T cell ========
+# Treg markers
+
+```{r}
+markers.Tregs <- c(
+  "CD3D", "CD3E", "CD3G", "CD4", "CD8A", "CD8B",
+  "FOXP3", "RTKN2", "IL2RA", "CTLA4",
+  "CD74", "HLA-DRB1", "HLA-DRB5", "HLA-DRA",
+  "TCF7", "CCR7", "EEF1B2", "PLAC8",
+  "LIMS1", "KLRB1", "AQP3", "GPR25"
+)
+
+```
+
+# CD8 T cell markers
+
+```{r}
+markers.CD8 <- c(
+  "CD3D", "CD3E", "CD3G", "CD8A", "CD8B", "CD4",
+  "MKI67", "KLRB1",
+  "TRAV1-2", "NCR3", "SLC4A10",
+  "CCR7", "SELL", "LEF1", "TCF7",
+  "CD27", "IL7R",
+  "GZMK", "CCL5", "CST7",
+  "NKG7", "GZMA", "PRF1", "GZMH", "GZMB",
+  "GNLY", "KLRD1",
+  "TBX21", "CX3CR1", "FGFBP2",
+  "LAG3", "IFNG",
+  "SOX4", "IFI6", "IFI44L", "PPBP"
+)
+
+```
+
+# CD4 T cell markers
+
+```{r}
+markers.CD4 <- c(
+  "CD3D", "CD3E", "CD3G", "CD4", "CD8A", "CD8B",
+  "MKI67", "FOXP3", "RTKN2", "IL2RA",
+  "CCR7", "SELL", "LEF1",
+  "AIF1", "BACH2", "MAL", "CD27",
+  "LTB", "AQP3", "KLF6", "ITGB1",
+  "PASK", "S100A4", "KLRB1", "AHNAK",
+  "CCL5", "LYAR", "ITGB7",
+  "GZMA", "GZMK", "GZMB", "GZMH",
+  "CST7", "GNLY", "NKG7", "FGFBP2",
+  "PPBP", "CXCR5", "LTA", "TNF",
+  "CXCR3", "GATA3", "CCR4", "RORA",
+  "IFI6", "IFI44L", "SOX4"
+)
+
+```
+
+# pDC + myeloid combined marker list======
+
+```{r}
+# pDC and myeloid-related marker genes
+marker_genes_pDC_M <- list(
+
+  myeloid_core = c(
+    "CD68", "LYZ"
+  ),
+
+  pDC = c(
+    "ITM2C", "LILRA4", "MZB1"
+  ),
+
+  ASDC = c(
+    "AXL", "SIGLEC6", "CD22"
+  ),
+
+  cDC1 = c(
+    "CLEC9A", "THBD", "BATF3"
+  ),
+
+  cDC2 = c(
+    "CLEC10A", "FCER1A", "CD1C"
+  ),
+
+  CD14_mono = c(
+    "CD14", "CSF3R", "S100A8"
+  ),
+
+  CD16_mono = c(
+    "FCGR3A", "CDKN1C", "CX3CR1"
+  ),
+
+  confounders = c(
+    "C1QA", "PPBP", "GP1BB",
+    "IFI6", "IFI44L", "MX1", "IFIT3"
+  )
+)
+
+```
+
+# DC marker list======
+
+```{r}
+# Marker genes for DC subtypes
+markers.DC <- list(
+
+  ASDC = c(
+    "AXL", "SIGLEC6", "CD22",
+    "DAB2", "GAS6", "PPP1R14A"
+  ),
+
+  pDC = c(
+    "ITM2C", "LILRA4", "IL3RA",
+    "MZB1", "IRF4"
+  ),
+
+  cDC = c(
+    "IFI30", "ITGAX", "FGR",
+    "LYZ", "LY86", "GLIPR2", "ENTPD1"
+  ),
+
+  cDC1 = c(
+    "CLEC9A", "THBD", "BATF3",
+    "C1orf54", "CADM1"
+  ),
+
+  cDC2 = c(
+    "CLEC10A", "FCER1A", "CD1C",
+    "HLA-DQA1", "CD14",
+    "S100A9", "S100A8"
+  )
+)
+
+```
+
+# myeloid marker list
+
+```{r}
+# Marker genes for monocyte subtypes
+markers.mono <- list(
+
+  CD14_mono = c(
+    "CD14", "CSF3R", "S100A9",
+    "S100A8", "S100A12", "FCN1"
+  ),
+
+  CD16_mono = c(
+    "FCGR3A", "CX3CR1",
+    "CDKN1C", "CSF1R", "ITGAL"
+  ),
+
+  confounders = c(
+    "C1QA", "C1QB", "C1QC",
+    "PPBP", "GP1BB",
+    "IFI6", "IFI44L", "MX1", "IFIT3"
+  )
+)
+
+```
+
+# B cells ======
+
+# Basic B cell markers
+
+```{r}
+markers.basic <- c(
+  "MS4A1", "CD27", "TNFRSF13B",
+  "IGHD", "IGHM", "TCL1A",
+  "FGR", "FCRL5", "ITGAX",
+  "PPBP"
+)
+
+```
+
+# Naive B cell markers
+
+```{r}
+markers.naive <- c(
+  "MS4A1", "CD27", "TNFRSF13B",
+  "TCL1A", "CD38", "PPP1R14A",
+  "PLD4", "SOX4", "VPREB3",
+  "CD72", "IL4R", "PLPP5",
+  "SELL", "FCER2"
+)
+
+```
+
+
+# Memory B cell markers
+
+```{r}
+markers.memory <- c(
+  "MS4A1", "TCL1A", "CD27",
+  "TNFRSF13B", "IGHD", "IGHM",
+  "LINC01857", "COBLL1", "CD1C",
+  "AP3B1", "CRIP1", "CRIP2",
+  "TAGLN2", "ITGB1",
+  "S100A4", "S100A10", "AHNAK"
+)
+
+```
+
+# Atypical (age-associated / exhausted-like) B cell markers
+
+```{r}
+markers.atypical <- c(
+  "MS4A1", "CD27", "TNFRSF13B",
+  "IGHD", "IGHM", "TCL1A",
+  "FGR", "FCRL5", "FCRL3",
+  "TNFRSF1B", "ITGAX",
+  "PPP1R14A", "MPP6", "RGS2",
+  "HCK", "RHOB", "LTB", "CD24"
+)
+
+```
+
+# Plasma cell markers
+
+```{r}
+markers.plasma <- c(
+  "MZB1", "JCHAIN", "TNFRSF17",
+  "ITM2C", "DERL3", "POU2AF1",
+  "IGHA1", "TXNDC11", "CD79A"
+)
+
+```
+
+# Myeloid cells ========
+
+# monocytes marker list
+
+```{r}
+# Marker genes for monocyte subtypes
+markers.mono <- list(
+
+  CD14_mono = c(
+    "CD14", "CSF3R", "S100A9",
+    "S100A8", "S100A12", "FCN1"
+  ),
+
+  CD16_mono = c(
+    "FCGR3A", "CX3CR1",
+    "CDKN1C", "CSF1R", "ITGAL"
+  ),
+
+  confounders = c(
+    "C1QA", "C1QB", "C1QC",
+    "PPBP", "GP1BB",
+    "IFI6", "IFI44L", "MX1", "IFIT3"
+  )
+)
+
+```

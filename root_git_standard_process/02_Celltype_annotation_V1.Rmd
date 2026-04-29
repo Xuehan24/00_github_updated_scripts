@@ -273,7 +273,7 @@ genes_Tcell <- c("CD3D",
   "CD3G",
   "CD2")
 
-dotplot <- DotPlot(object = scRNA_harmony, features = genes_Tcell_core) + RotatedAxis()
+dotplot <- DotPlot(object = scRNA_harmony, features = genes_Tcell) + RotatedAxis()
 dotplot
 
 ```
@@ -301,13 +301,19 @@ dotplot
 cluster 2
 ```{r}
 Epithelial_markers <- c(
+  # Core epithelial identity
   "EPCAM",
-  "KRT8",
-  "KRT18",
-  "KRT19",
-  "KRT5"
+  
+  # Basal keratin program
+  "KRT5", 
+  
+  # Basal adhesion / hemidesmosome
+  "COL17A1",
+  
+  # Epithelial-associated genes
+  "LGALS7", "GPX2"                                                                                                                                                                                          
+  
 )
-
 
 
 
@@ -316,35 +322,36 @@ dotplot
 
 ```
 
-## Monocytes
+## Myeloid cells 
 cluster 3 7 
 ```{r}
-Monocyte_markers <- c(
-  "LYZ",
-  "CPVL",
-  "IL1A",
-  "NLRP3",
-  "CCL3"
+
+Pan_Myeloid_surface <- c(
+  "CD14",
+  "CD68",
+  "CSF1R",    # CD115
+  "FCER1G",
+  "TYROBP",
+  "CD86"
 )
 
-
-dotplot <- DotPlot(object = scRNA_harmony, features = Monocyte_markers) + RotatedAxis()
+dotplot <- DotPlot(object = scRNA_harmony, features = Pan_Myeloid_surface) + RotatedAxis()
 dotplot
 ```
 
 ## Fibroblast_markers
-cluster 5
+cluster 5, 10 
 ```{r}
-Fibroblast_markers <- c(
+Pan_Fibroblast_markers <- c(
   "COL1A1",
   "COL1A2",
-  "COL6A1",
-  "COL6A2",
-  "COL6A3"
+  "COL3A1",
+  "DCN",      # Decorin
+  "PDGFRB"
 )
 
 
-dotplot <- DotPlot(object = scRNA_harmony, features = Fibroblast_markers) + RotatedAxis()
+dotplot <- DotPlot(object = scRNA_harmony, features = Pan_Fibroblast_markers) + RotatedAxis()
 dotplot
 ```
 
@@ -364,6 +371,8 @@ B_cell_markers <- c(
 dotplot <- DotPlot(object = scRNA_harmony, features = B_cell_markers) + RotatedAxis()
 dotplot
 ```
+
+
 ## Neutrophil_markers
 cluster 8
 ```{r}
@@ -398,25 +407,7 @@ dotplot
 
 ```
 
-
-## Pericyte_markers
-cluster 10
-```{r}
-Pericyte_markers <- c(
-  "MYH11",
-  "RGS5",
-  "KCNJ8",
-  "ABCC9",
-  "TRPC6"
-)
-
-
-dotplot <- DotPlot(object = scRNA_harmony, features = Pericyte_markers) + RotatedAxis()
-dotplot
-
-```
-
-## Mast_cell_markers
+# Mast_cell_markers
 cluster 11
 ```{r}
 Mast_cell_markers <- c(
@@ -433,6 +424,9 @@ dotplot <- DotPlot(object = scRNA_harmony, features = Mast_cell_markers) + Rotat
 dotplot
 
 ```
+```{r}
+table(scRNA_harmony$seurat_clusters)
+```
 
 
 # 开始注释
@@ -441,85 +435,46 @@ dotplot
 marker_genes <- list(
 
   "T cells" = c(
-    "CD3D",
-    "CD3E",
-    "CD3G",
-    "CD2"
+    "CD3D","CD3E","CD3G","CD2"
   ),
 
   "Plasma cells" = c(
-    "JCHAIN",
-    "IGKC",
-    "IGLC1",
-    "IGHG1",
-    "IGHG2"
+    "JCHAIN","IGKC","IGLC1","IGHG1","IGHG2"
   ),
 
   "Epithelial cells" = c(
-    "EPCAM",
-    "KRT8",
-    "KRT18",
-    "KRT19",
-    "KRT5"
+    "EPCAM","KRT8","KRT18","KRT19","KRT5"
   ),
 
   "Monocytes" = c(
-    "LYZ",
-    "CPVL",
-    "IL1A",
-    "NLRP3",
-    "CCL3"
+    "LYZ","CPVL","IL1A","NLRP3","CCL3"
   ),
 
   "Fibroblasts" = c(
-    "COL1A1",
-    "COL1A2",
-    "COL6A1",
-    "COL6A2",
-    "COL6A3"
+    "COL1A1","COL1A2","COL6A1","COL6A2","COL6A3"
   ),
 
   "B cells" = c(
-    "MS4A1",
-    "CD22",
-    "PAX5",
-    "BANK1",
-    "BLK"
+    "MS4A1","CD22","PAX5","BANK1","BLK"
   ),
 
   "Neutrophils" = c(
-    "FCGR3B",
-    "CSF3R",
-    "CXCR2",
-    "FPR1",
-    "AQP9"
+    "FCGR3B","CSF3R","CXCR2","FPR1","AQP9"
   ),
 
   "Endothelial cells" = c(
-    "KDR",
-    "CDH5",
-    "CLDN5",
-    "VWF",
-    "TEK",
-    "ROBO4"
+    "KDR","CDH5","CLDN5","VWF","TEK","ROBO4"
   ),
 
   "Pericytes" = c(
-    "MYH11",
-    "RGS5",
-    "KCNJ8",
-    "ABCC9",
-    "TRPC6"
+    "MYH11","RGS5","KCNJ8","ABCC9","TRPC6"
   ),
 
   "Mast cells" = c(
-    "CPA3",
-    "TPSAB1",
-    "TPSB2",
-    "TPSD1",
-    "MS4A2"
+    "CPA3","TPSAB1","TPSB2","TPSD1","MS4A2"
   )
 )
+
 
 ```
 

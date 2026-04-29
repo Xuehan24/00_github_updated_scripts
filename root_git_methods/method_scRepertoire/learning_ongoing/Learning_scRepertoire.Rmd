@@ -1,0 +1,555 @@
+---
+title: "Learning_scRepertoire"
+author: "Xuehan Li"
+date: "2026-01-28"
+output: html_document
+---
+# Load packages 
+
+```{r}
+library(scRepertoire)
+library(tidyverse)
+
+```
+
+
+```{r}
+suppressMessages(library(scRepertoire))
+```
+
+
+```{r}
+suppressMessages(library(Seurat))
+library(ggsci)
+```
+
+# Cleaning data 
+```{r}
+# Define TCR base folder
+tcr_dir <- "/mnt/home/lixuehan/Sce_Project/GJ24141_wang/00_arranged_raw_data/TCR"
+
+# Find all filtered contig annotation CSV files
+tcr_files <- list.files(
+  path = tcr_dir,
+  pattern = "filtered_contig_annotations\\.csv$",
+  recursive = TRUE,
+  full.names = TRUE
+)
+
+# How many did we find?
+length(tcr_files)
+
+# Show first few paths
+head(tcr_files, 5)
+
+```
+```{r}
+# Keep only final outs contig files
+tcr_files_outs <- tcr_files[grepl("/outs/", tcr_files)]
+
+# Keep only Tissue samples
+tcr_tissue_files <- tcr_files_outs[grepl("/Tissue/", tcr_files_outs)]
+
+# How many Tissue TCR files?
+length(tcr_tissue_files)
+
+# Show them
+tcr_tissue_files
+
+
+```
+```{r}
+# Extract sample names from folder names
+tissue_samples <- basename(dirname(dirname(tcr_tissue_files)))
+tissue_samples
+
+```
+```{r}
+tissue_samples <- gsub("_tcr$", "", tissue_samples)
+tissue_samples
+```
+```{r}
+tissue_group <- ifelse(grepl("/NR/", tcr_tissue_files), "NR", "R")
+
+data.frame(
+  sample = tissue_samples,
+  group  = tissue_group,
+  file   = tcr_tissue_files
+)
+
+
+```
+# Inspect the column names for one file 
+
+```{r}
+test_file <- tcr_tissue_files[1]
+
+test_df <- read.csv(test_file)
+
+colnames(test_df)
+head(test_df, 3)
+
+```
+
+```{r}
+table(test_df$chain)
+
+```
+```{r}
+for(i in seq_along(tcr_tissue_files)) {
+  cat("Testing:", tissue_samples[i], "\n")
+  
+  df <- read.csv(tcr_tissue_files[i])
+  
+  if(!"chain" %in% colnames(df)) {
+    cat("❌ Missing chain column:", tcr_tissue_files[i], "\n")
+  } else {
+    cat("✅ OK:", table(df$chain), "\n")
+  }
+}
+
+```
+
+```{r}
+df_bbh <- read.csv(tcr_tissue_files[3])
+
+unique(df_bbh$chain)
+table(df_bbh$chain)
+
+```
+
+
+# Load Tissue TCR into scRepertoire (combineTCR)
+```{r}
+
+# Read and filter each file to only TRA/TRB
+tcr_tissue_filtered <- lapply(tcr_tissue_files, function(f) {
+  df <- read.csv(f)
+  df <- df[df$chain %in% c("TRA", "TRB"), ]
+  return(df)
+})
+
+# Now combine using scRepertoire
+tcr_tissue <- combineTCR(
+  input = tcr_tissue_filtered,
+  samples = tissue_samples,
+  ID = tissue_group
+)
+
+
+
+```
+
+```{r}
+length(tcr_tissue)
+names(tcr_tissue)
+
+```
+```{r}
+# Desired order
+# Make sure we have the combined data frame
+tcr_df <- bind_rows(tcr_tissue)
+
+# Set the sample order as a factor
+desired_order <- c("CHY","ZGS","ZDZ","LSF","BBH","XAC","DSM")
+tcr_df$sample <- factor(tcr_df$sample, levels = desired_order)
+
+# Re-split back into list format
+tcr_tissue_ordered <- split(tcr_df, tcr_df$sample)
+
+
+```
+
+# For order issues rebuild the combind file 
+
+```{r}
+# Desired specimen order (NR first, then R)
+desired_order <- c("CHY","ZGS","ZDZ","LSF","BBH","XAC","DSM")
+
+# Reorder samples + files accordingly
+idx <- match(desired_order, tissue_samples)
+
+tcr_tissue_files_ordered <- tcr_tissue_files[idx]
+tissue_samples_ordered   <- tissue_samples[idx]
+tissue_group_ordered     <- tissue_group[idx]
+
+# Filter each file to TRA/TRB only (as before)
+tcr_tissue_filtered_ordered <- lapply(tcr_tissue_files_ordered, function(f) {
+  df <- read.csv(f)
+  df <- df[df$chain %in% c("TRA","TRB"), ]
+  df
+})
+
+# Re-combine in the correct order
+tcr_tissue <- combineTCR(
+  input   = tcr_tissue_filtered_ordered,
+  samples = tissue_samples_ordered,
+  ID      = tissue_group_ordered
+)
+
+```
+
+```{r}
+tcr_df <- bind_rows(tcr_tissue)
+
+colnames(tcr_df)
+
+```
+
+```{r}
+library(dplyr)
+library(ggplot2)
+
+# Desired order
+desired_order <- c("CHY","ZGS","ZDZ","LSF","BBH","XAC","DSM")
+
+# Combine into one data frame
+tcr_df <- bind_rows(tcr_tissue)
+
+# Add group suffix to sample names
+tcr_df <- tcr_df %>%
+  mutate(sample_group = paste0(sample, "_", ID))
+
+# Force order with suffix included
+ordered_labels <- c(
+  "CHY_NR","ZGS_NR",
+  "ZDZ_R","LSF_R","BBH_R","XAC_R","DSM_R"
+)
+
+# Count clone sizes using CTaa
+clone_sizes <- tcr_df %>%
+  group_by(sample_group, CTaa) %>%
+  summarise(n_cells = n(), .groups = "drop")
+
+# Expansion categories
+clone_sizes <- clone_sizes %>%
+  mutate(expansion =
+           case_when(
+             n_cells == 1 ~ "Singleton",
+             n_cells <= 5 ~ "Small (2-5)",
+             n_cells <= 20 ~ "Medium (6-20)",
+             TRUE ~ "Large (>20)"
+           ))
+
+# Proportions per sample
+prop_df <- clone_sizes %>%
+  group_by(sample_group, expansion) %>%
+  summarise(n = n(), .groups = "drop") %>%
+  group_by(sample_group) %>%
+  mutate(freq = n / sum(n))
+
+# Force plotting order
+prop_df$sample_group <- factor(prop_df$sample_group,
+                               levels = ordered_labels)
+
+# Vertical plot
+p <- ggplot(prop_df, aes(x = sample_group, y = freq, fill = expansion)) +
+  geom_bar(stat = "identity") +
+  labs(
+    title = "Tissue TCR Clonal Expansion (NR → R)",
+    x = "Sample",
+    y = "Proportion of clonotypes"
+  ) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+print(p)
+
+```
+
+
+
+# TCR result: Clonal Expansion (R vs NR)
+
+```{r}
+ggsave(
+  "/mnt/home/lixuehan/Sce_Project/GJ24141_wang/TCR_analysis_result/Tissue_TCR_clonalExpansion_vertical_groupLabels_bysample.pdf",
+  plot = p,
+  width = 9,
+  height = 6
+)
+
+
+
+```
+Group-level clonal expansion plot (NR vs R only)
+
+```{r}
+
+# Combine all tissue TCR into one data frame
+tcr_df <- bind_rows(tcr_tissue)
+
+# Count clone sizes within each group (R vs NR)
+clone_sizes_group <- tcr_df %>%
+  group_by(ID, CTaa) %>%
+  summarise(n_cells = n(), .groups = "drop")
+
+# Expansion categories
+clone_sizes_group <- clone_sizes_group %>%
+  mutate(expansion =
+           case_when(
+             n_cells == 1 ~ "Singleton",
+             n_cells <= 5 ~ "Small (2-5)",
+             n_cells <= 20 ~ "Medium (6-20)",
+             TRUE ~ "Large (>20)"
+           ))
+
+# Compute proportions per group
+prop_group <- clone_sizes_group %>%
+  group_by(ID, expansion) %>%
+  summarise(n = n(), .groups = "drop") %>%
+  group_by(ID) %>%
+  mutate(freq = n / sum(n))
+
+# Force order: NR then R
+prop_group$ID <- factor(prop_group$ID, levels = c("NR", "R"))
+
+# Plot (only 2 bars)
+p_group <- ggplot(prop_group, aes(x = ID, y = freq, fill = expansion)) +
+  geom_bar(stat = "identity") +
+  labs(
+    title = "Tissue TCR Clonal Expansion: NR vs R",
+    x = "Group",
+    y = "Proportion of clonotypes"
+  )
+
+print(p_group)
+
+```
+
+```{r}
+ggsave(
+  "/mnt/home/lixuehan/Sce_Project/GJ24141_wang/TCR_analysis_result/Tissue_TCR_clonalExpansion_bygroup.pdf",
+  plot = p_group,
+  width = 4,
+  height = 5
+)
+
+```
+
+# Shannon Diversity by sample (ggplot, saved as _bysample)
+
+```{r}
+
+# Combine all tissue TCR data
+tcr_df <- bind_rows(tcr_tissue)
+
+# Calculate clone frequencies per sample
+clone_freq_sample <- tcr_df %>%
+  group_by(sample, CTaa) %>%
+  summarise(n = n(), .groups = "drop") %>%
+  group_by(sample) %>%
+  mutate(p = n / sum(n))
+
+# Shannon diversity per sample
+shannon_sample <- clone_freq_sample %>%
+  summarise(
+    Shannon = -sum(p * log(p)),
+    .groups = "drop"
+  ) %>%
+  left_join(
+    distinct(tcr_df[, c("sample", "ID")]),
+    by = "sample"
+  )
+
+shannon_sample
+
+
+```
+# By sample 
+
+```{r}
+# Order samples: NR first, then R
+sample_order <- c("CHY","ZGS","ZDZ","LSF","BBH","XAC","DSM")
+shannon_sample$sample <- factor(shannon_sample$sample, levels = sample_order)
+
+p_sample <- ggplot(shannon_sample,
+                   aes(x = sample, y = Shannon, fill = ID)) +
+  geom_col(width = 0.7) +
+  labs(
+    title = "Tissue TCR Shannon Diversity (by sample)",
+    x = "Sample",
+    y = "Shannon diversity"
+  ) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+print(p_sample)
+
+```                                                                                                        
+
+```{r}
+ggsave(
+  "/mnt/home/lixuehan/Sce_Project/GJ24141_wang/TCR_analysis_result/Tissue_TCR_ShannonDiversity_bysample.pdf",
+  plot = p_sample,
+  width = 8,
+  height = 5
+)
+```
+
+## By group
+
+```{r}
+shannon_group <- shannon_sample %>%
+  group_by(ID) %>%
+  summarise(
+    Shannon_mean = mean(Shannon),
+    Shannon_sd   = sd(Shannon),
+    .groups = "drop"
+  )
+
+shannon_group
+
+```
+
+
+```{r}
+# install.packages("ggpubr")
+library(ggpubr)
+
+```
+
+```{r}
+wilcox.test(Shannon ~ ID, data = shannon_sample)
+
+```
+
+```{r}
+# Ensure ID order
+shannon_sample$ID <- factor(shannon_sample$ID, levels = c("NR", "R"))
+
+p_group_stat <- ggplot(shannon_sample,
+                       aes(x = ID, y = Shannon, fill = ID)) +
+  geom_boxplot(width = 0.5, outlier.shape = NA) +
+  geom_jitter(width = 0.15, size = 2) +
+  stat_compare_means(
+    method = "wilcox.test",
+    comparisons = list(c("NR", "R")),
+    label = "p.signif"   # shows stars
+  ) +
+  labs(
+    title = "Tissue TCR Shannon Diversity (NR vs R)",
+    x = "Group",
+    y = "Shannon diversity"
+  ) +
+  theme_minimal()
+
+print(p_group_stat)
+
+
+```
+
+```{r}
+ggsave(
+  "/mnt/home/lixuehan/Sce_Project/GJ24141_wang/TCR_analysis_result/Tissue_TCR_ShannonDiversity_bygroup_Wilcox.pdf",
+  plot = p_group_stat,
+  width = 5,
+  height = 5
+)
+
+```
+
+# Small Clone Expansion Plot  n_cells <= 5
+
+```{r}
+
+
+# Combine TCR data
+tcr_df <- bind_rows(tcr_tissue)
+
+# Compute clone size per sample
+clone_sizes <- tcr_df %>%
+  group_by(sample, CTaa) %>%
+  summarise(n_cells = n(), .groups = "drop")
+
+# Define expansion class
+clone_sizes <- clone_sizes %>%
+  mutate(expansion =
+           case_when(
+             n_cells == 1 ~ "Singleton",
+             n_cells <= 5 ~ "Small",
+             n_cells <= 20 ~ "Medium",
+             TRUE ~ "Large"
+           ))
+
+# Compute proportion of Small clones per sample
+small_prop <- clone_sizes %>%
+  group_by(sample, expansion) %>%
+  summarise(n = n(), .groups = "drop") %>%
+  group_by(sample) %>%
+  mutate(freq = n / sum(n)) %>%
+  filter(expansion == "Small") %>%
+  left_join(
+    distinct(tcr_df[, c("sample", "ID")]),
+    by = "sample"
+  )
+
+small_prop
+
+```
+
+```{r}
+small_prop$ID <- factor(small_prop$ID, levels = c("NR", "R"))
+
+p_small <- ggplot(small_prop,
+                  aes(x = ID, y = freq, fill = ID)) +
+  geom_boxplot(width = 0.5, outlier.shape = NA) +
+  geom_jitter(width = 0.15, size = 2) +
+  stat_compare_means(
+    method = "wilcox.test",
+    comparisons = list(c("NR", "R")),
+    label = "p.signif"
+  ) +
+  labs(
+    title = "Tissue TCR Small Clonal Expansion (2–5 cells)",
+    x = "Group",
+    y = "Proportion of Small Clonotypes"
+  ) +
+  theme_minimal()
+
+print(p_small)
+
+```
+WITHOUT Wilcoxon
+
+```{r}
+p_small_plain <- ggplot(small_prop,
+                        aes(x = ID, y = freq, fill = ID)) +
+  geom_boxplot(width = 0.5, outlier.shape = NA) +
+  geom_jitter(width = 0.15, size = 2) +
+  labs(
+    title = "Tissue TCR Small Clonal Expansion (2–5 cells)",
+    x = "Group",
+    y = "Proportion of Small Clonotypes"
+  ) +
+  theme_minimal()
+
+print(p_small_plain)
+
+```
+
+```{r}
+ggsave(
+  "/mnt/home/lixuehan/Sce_Project/GJ24141_wang/TCR_analysis_result/Tissue_TCR_SmallExpansion_NR_vs_R_plain.pdf",
+  plot = p_small_plain,
+  width = 5,
+  height = 5
+)
+
+```
+
+# Clonotype Abundance
+
+```{r}
+combined <- tcr_tissue
+
+p_abund_plain <- abundanceContig(
+  combined,
+  cloneCall = "gene",
+  scale = FALSE
+)
+
+print(p_abund_plain)
+
+```
+
+

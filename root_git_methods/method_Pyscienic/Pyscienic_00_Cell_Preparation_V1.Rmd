@@ -25,13 +25,13 @@ This document describes the preprocessing workflow used to prepare **tumor cells
 The workflow includes **cell-type subsetting**, **proportional downsampling**, **count matrix export**, and **loom file generation**.
 
 ---
-1. Check the work directory
+# 1. Check the work directory
 
 ```{r}
 getwd()
 ```
 
-2. Load Seurat Object and Inspect Cell Types
+# 2. Load Seurat Object and Inspect Cell Types
 
 We load the annotated Seurat object and inspect the distribution of cell types to confirm tumor cell annotation.
 ```{r}
@@ -42,7 +42,7 @@ sce.celltype <- readRDS(
 table(sce.celltype$cell_type)
 
 ```
-3. Subset Tumor Cells Only
+# 3. Subset Tumor Cells Only
 
 Only tumor cells are retained for downstream pySCENIC analysis to ensure tumor-specific regulatory network inference.
 
@@ -69,7 +69,7 @@ sce.isg15 <- readRDS("/mnt/home/lixuehan/Sce_Project/GJ24541/V3_Analysis/04_Macr
 
 ```
 
-4. Proportional Downsampling of Tumor Cells
+# 4. Proportional Downsampling of Tumor Cells
 
 To reduce computational burden while preserving cellular heterogeneity, tumor cells are proportionally sampled to a total of 7,000 cells.
 
@@ -85,7 +85,7 @@ target_cells = 7000
 
 ```
 
-5. Save the Downsampled Tumor Seurat Object
+# 5. Save the Downsampled Tumor Seurat Object
 
 The downsampled tumor object is saved for reproducibility and reuse.
 
@@ -97,7 +97,7 @@ cat("File size:", file.size("subset_tumor_7000.rds"), "bytes\n")
 
 ```
 
-6. Export Count Matrix for pySCENIC
+# 6. Export Count Matrix for pySCENIC
 
 The raw RNA count matrix is exported in CSV format, which is required as input for pySCENIC.
 
@@ -116,9 +116,11 @@ list.files(output_path)
 
 ```
 
-7. Convert Expression Matrix to Loom Format
+# 7. Convert Expression Matrix to Loom Format
 
 A loom file is generated from the count matrix to serve as the primary input for the pySCENIC pipeline.
+
+## MICE
 
 ```{r}
 library(SCopeLoomR)
@@ -139,7 +141,51 @@ genome = "mm10"
 
 ```
 
-8. Verify Loom File
+## HUMAN
+
+```{r}
+library(SCopeLoomR)
+
+data_matrix <- read.csv(
+  file.path(output_path, "for.scenic.data.csv"),
+  row.names = 1,
+  check.names = FALSE
+)
+
+count_matrix <- t(data_matrix)
+count_matrix <- as.matrix(count_matrix)
+```
+
+
+# !!! Check if this fit to what pyScienic expect
+
+Caution about the shape 
+pySCENIC expects:
+
+rows = genes
+columns = cells
+Gene = gene symbols ✅
+shape: (16991, 7881)
+ 
+```{r}
+
+c("STAT1", "IRF1", "JUN", "FOS", "NFKB1", "RELA", "MYC", "TP53", "HIF1A", "EGR1") %in% colnames(data_matrix_filtered)
+
+```
+
+
+
+```{r}
+build_loom(
+  file.path(output_path, "sample_correct.loom"),
+  dgem   = count_matrix,
+  title  = "SCENIC_analysis",
+  genome = "hg38"
+)
+```
+
+
+# 8. Verify Loom File
 
 Final verification ensures the loom file was generated correctly and is ready for pySCENIC execution.
 

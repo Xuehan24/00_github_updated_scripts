@@ -1,0 +1,730 @@
+---
+title: "V3_Pyscienic_tumor_analysis"
+author: "Xuehan Li"
+date: "2025-12-10"
+output: html_document
+---
+
+# Step0: Setup
+
+## SET DIRECTORY
+
+```{r}
+
+setwd("~")
+current_directory <- getwd()
+print(current_directory)
+setwd("/mnt/home/lixuehan/Pyscienic/Projects/V3_pysceinic_tumor/")
+current_directory <- getwd()
+print(current_directory)
+
+```
+
+## Load libararies
+
+```{r}
+library(hdf5r)
+library(Seurat)
+library(ggplot2)
+```
+
+## Set output directory
+
+```{r}
+output_dir <- "pyscenic_results_20251209_170453"
+
+cat("Output directory:", output_dir, "\n")
+cat("Files available:\n")
+print(list.files(output_dir))
+
+# Check file sizes
+cat("\nFile sizes:\n")
+for(file in list.files(output_dir, full.names = TRUE)) {
+  size <- file.info(file)$size
+  cat(sprintf("%-30s: %s\n", basename(file), 
+              format(size, big.mark = ",", scientific = FALSE)))
+}
+
+```
+
+# Step1: Check the regulons file
+
+```{r}
+cat("\n--- Checking regulon file (regulons) ---\n")
+reg_file <- file.path(output_dir, "regulons.csv")
+if(file.exists(reg_file)) {
+  # Read first few lines to understand structure
+  reg_lines <- readLines(reg_file, n = 15)
+  cat("First 15 lines of regulon file:\n")
+  for(i in 1:length(reg_lines)) {
+    cat(sprintf("Line %2d: %s\n", i, substr(reg_lines[i], 1, 80)))
+  }
+  
+  # Count number of regulons
+  total_lines <- length(readLines(reg_file))
+  cat("\nTotal lines in file:", total_lines, "\n")
+  # First 3 lines are headers, so regulons start from line 4
+  num_regulons <- total_lines - 3
+  cat("Estimated number of regulons:", num_regulons, "\n")
+}
+```
+
+Now we have: 771 regulons identified AUC matrix in aucell_results.loom Regulon information in regulons.csv
+
+# Step2: Load your Seurat object
+
+```{r}
+cat("\n=== STEP 2: Loading Seurat object ===\n")
+
+# Load the Seurat object (using the path you provided)
+seurat_path <- "/mnt/home/lixuehan/Pyscienic/Projects/V3_pysceinic_tumor/subset_tumor_7000.rds"
+
+cat("Loading Seurat object from:", seurat_path, "\n")
+
+tryCatch({
+  sce <- readRDS(seurat_path)
+  
+  cat("\nSeurat object loaded successfully!\n")
+  cat("  Cells:", ncol(sce), "\n")
+  cat("  Genes:", nrow(sce), "\n")
+  
+  # Check metadata columns
+  cat("\nMetadata columns:\n")
+  print(colnames(sce@meta.data))
+  
+  # Check for treatment/type information
+  if("type" %in% colnames(sce@meta.data)) {
+    cat("\nTreatment types:\n")
+    print(table(sce$type))
+  } else {
+    cat("\n'type' column not found. Looking for treatment information...\n")
+    # Check for other possible column names
+    possible_cols <- c("treatment", "Treatment", "group", "Group", "condition", "Condition")
+    found <- FALSE
+    for(col in possible_cols) {
+      if(col %in% colnames(sce@meta.data)) {
+        cat(paste("Found column:", col, "\n"))
+        cat("Values:", paste(unique(sce@meta.data[, col])[1:5], collapse = ", "), "...\n")
+        found <- TRUE
+        break
+      }
+    }
+    if(!found) {
+      cat("No treatment/type column found in metadata.\n")
+    }
+  }
+  
+  # Check for cell type annotations
+  cat("\nLooking for cell type annotations...\n")
+  possible_celltype_cols <- c("celltype", "CellType", "cluster", "Cluster", "annotation", "Annotation", "subcelltype")
+  for(col in possible_celltype_cols) {
+    if(col %in% colnames(sce@meta.data)) {
+      cat(paste("Found cell type column:", col, "\n"))
+      cat("Number of unique values:", length(unique(sce@meta.data[, col])), "\n")
+      cat("First few values:", paste(head(unique(sce@meta.data[, col]), 5), collapse = ", "), "\n")
+      break
+    }
+  }
+  
+}, error = function(e) {
+  cat("Error loading Seurat object:", e$message, "\n")
+})
+```
+
+Seurat object loaded successfully! Cells: 7000 Genes: 31588
+
+Treatment types:
+
+```         
+   NC    Bi_PD1    RT_PD1 RT_Bi_PD1 
+ 1925      1836      1814      1425 
+```
+
+# Step3: Read AUC matrix from loom file
+
+```{r}
+cat("\n=== STEP 3: Reading AUC matrix from loom file ===\n")
+
+library(hdf5r)
+
+loom_file <- file.path(output_dir, "aucell_results.loom")
+
+
+tryCatch({
+  # Open the loom file
+  h5file <- H5File$new(loom_file, mode = "r")
+  cat("Successfully opened:", loom_file, "\n")
+  
+  # Check what's available
+  cat("\nChecking file structure...\n")
+  
+  # Check for RegulonsAUC in column attributes
+  if(h5file$exists("/col_attrs/RegulonsAUC")) {
+    cat("Found /col_attrs/RegulonsAUC\n")
+    
+    # Read the RegulonsAUC dataset
+    regulons_auc <- h5file[["/col_attrs/RegulonsAUC"]]
+    cat("RegulonsAUC dimensions:", paste(regulons_auc$dims, collapse = " × "), "\n")
+    
+    # Read the data
+    auc_data <- regulons_auc$read()
+    cat("Data type:", class(auc_data), "\n")
+    
+    # Check if it's a data frame or matrix
+    if(inherits(auc_data, "data.frame")) {
+      cat("Data frame with", ncol(auc_data), "columns (regulons) and", nrow(auc_data), "rows (cells)\n")
+      
+      # Get cell names
+      if(h5file$exists("/col_attrs/CellID")) {
+        cell_names <- h5file[["/col_attrs/CellID"]]$read()
+        cat("Cell names found:", length(cell_names), "\n")
+        rownames(auc_data) <- cell_names
+      }
+      
+      # Create AUC matrix (regulons × cells)
+      auc_matrix <- t(as.matrix(auc_data))
+      cat("AUC matrix created:", nrow(auc_matrix), "regulons ×", ncol(auc_matrix), "cells\n")
+      
+      # Get regulon names from column names
+      regulon_names <- colnames(auc_data)
+      cat("Number of regulons:", length(regulon_names), "\n")
+      cat("First 5 regulons:", head(regulon_names, 5), "\n")
+      
+      rownames(auc_matrix) <- regulon_names
+      colnames(auc_matrix) <- cell_names
+      
+      # Save for later use
+      saveRDS(auc_matrix, file = file.path(output_dir, "auc_matrix.Rds"))
+      cat("\nSaved AUC matrix as:", file.path(output_dir, "auc_matrix.Rds"), "\n")
+      
+    } else {
+      cat("Unexpected data type. Structure:\n")
+      print(str(auc_data))
+    }
+    
+  } else {
+    cat("/col_attrs/RegulonsAUC not found. Available datasets:\n")
+    
+    # List all datasets
+    list_all <- function(name, obj) {
+      if(inherits(obj, "H5D")) {
+        cat(paste("  ", name, " [", paste(obj$dims, collapse = " × "), "]\n", sep = ""))
+      }
+    }
+    h5file$visit(list_all)
+  }
+  
+  h5file$close_all()
+  cat("\nFile closed.\n")
+  
+}, error = function(e) {
+  cat("Error:", e$message, "\n")
+})
+ 
+```
+
+# Step4: Match cells between datasets
+
+```{r}
+cat("\n=== STEP 4: Matching cells between datasets ===\n")
+
+# Load the saved AUC matrix
+auc_matrix_path <- file.path(output_dir, "auc_matrix.Rds")
+auc_matrix <- readRDS(auc_matrix_path)
+
+cat("AUC matrix dimensions:", dim(auc_matrix), "\n")
+cat("First 5 regulons:", rownames(auc_matrix)[1:5], "\n")
+cat("First 5 cells from AUC matrix:\n")
+print(head(colnames(auc_matrix), 5))
+
+cat("\nFirst 5 cells from Seurat object:\n")
+print(head(colnames(sce), 5))
+
+# Find common cells
+common_cells <- intersect(colnames(auc_matrix), colnames(sce))
+cat("\nCommon cells found:", length(common_cells), "\n")
+
+if(length(common_cells) == 0) {
+  cat("No common cells found! Checking cell name formats...\n")
+  
+  # Clean cell names (remove special characters)
+  clean_auc_cells <- gsub("[^A-Za-z0-9_-]", "", colnames(auc_matrix))
+  clean_seurat_cells <- gsub("[^A-Za-z0-9_-]", "", colnames(sce))
+  
+  common_clean <- intersect(clean_auc_cells, clean_seurat_cells)
+  cat("Common cells after cleaning:", length(common_clean), "\n")
+  
+  if(length(common_clean) > 0) {
+    # Update cell names
+    colnames(auc_matrix) <- clean_auc_cells
+    colnames(sce) <- clean_seurat_cells
+    common_cells <- common_clean
+  }
+}
+
+if(length(common_cells) > 0) {
+  cat("\n✓ Successfully matched", length(common_cells), "cells\n")
+  
+  # Subset both objects to common cells
+  auc_subset <- auc_matrix[, common_cells, drop = FALSE]
+  sce_subset <- sce[, common_cells]
+  
+  cat("\nAfter subsetting:\n")
+  cat("  AUC matrix:", dim(auc_subset), "\n")
+  cat("  Seurat object:", dim(sce_subset), "\n")
+  
+  # Verify treatment information
+  cat("\nTreatment distribution in matched cells:\n")
+  print(table(sce_subset$type))
+  
+  # Save the matched datasets
+  saveRDS(auc_subset, file = file.path(output_dir, "auc_matrix_matched.Rds"))
+  saveRDS(sce_subset, file = file.path(output_dir, "seurat_matched.Rds"))
+  
+  cat("\nSaved matched datasets:\n")
+  cat("  AUC matrix:", file.path(output_dir, "auc_matrix_matched.Rds"), "\n")
+  cat("  Seurat object:", file.path(output_dir, "seurat_matched.Rds"), "\n")
+  
+} else {
+  cat("\n✗ ERROR: Cannot match cells. Please check cell name formats.\n")
+  cat("Sample AUC cell names:", head(colnames(auc_matrix), 3), "\n")
+  cat("Sample Seurat cell names:", head(colnames(sce), 3), "\n")
+}
+```
+
+# Step5: Calculate average regulon activity
+
+```{r}
+cat("\n=== STEP 5: Calculating average regulon activity by treatment ===\n")
+
+# Load matched datasets (if needed)
+auc_matrix <- readRDS(file.path(output_dir, "auc_matrix_matched.Rds"))
+sce <- readRDS(file.path(output_dir, "seurat_matched.Rds"))
+
+# Get treatment information
+treatments <- sce$type
+treatment_levels <- unique(treatments)
+cat("Treatment groups:", paste(treatment_levels, collapse = ", "), "\n")
+
+# Calculate average activity for each regulon in each treatment
+cat("\nCalculating average regulon activity...\n")
+
+avg_activity <- matrix(NA, 
+                       nrow = nrow(auc_matrix),
+                       ncol = length(treatment_levels),
+                       dimnames = list(rownames(auc_matrix), treatment_levels))
+
+for(treatment in treatment_levels) {
+  treatment_cells <- colnames(auc_matrix)[treatments == treatment]
+  if(length(treatment_cells) > 0) {
+    avg_activity[, treatment] <- rowMeans(auc_matrix[, treatment_cells, drop = FALSE], na.rm = TRUE)
+  }
+}
+
+cat("\nAverage activity matrix dimensions:", dim(avg_activity), "\n")
+cat("\nFirst 5 regulons × all treatments:\n")
+print(avg_activity[1:5, ])
+
+# Find most variable regulons across treatments
+cat("\nFinding most variable regulons across treatments...\n")
+regulon_variance <- apply(avg_activity, 1, sd, na.rm = TRUE)
+top_variable <- names(sort(regulon_variance, decreasing = TRUE))[1:20]
+
+cat("Top 20 most variable regulons:\n")
+for(i in 1:length(top_variable)) {
+  cat(sprintf("%2d. %-20s (SD: %.4f)\n", 
+              i, top_variable[i], regulon_variance[top_variable[i]]))
+}
+
+# Save results
+saveRDS(avg_activity, file = file.path(output_dir, "avg_regulon_activity.Rds"))
+saveRDS(regulon_variance, file = file.path(output_dir, "regulon_variance.Rds"))
+
+cat("\nSaved results:\n")
+cat("  Average activity:", file.path(output_dir, "avg_regulon_activity.Rds"), "\n")
+cat("  Regulon variance:", file.path(output_dir, "regulon_variance.Rds"), "\n")
+
+```
+
+# Step6: Simple RSS plot generation
+
+```{r}
+cat("\n=== Step6: RSS Analysis ===\n")
+
+rss_simple_dir <- file.path(output_dir, "RSS_simple")
+dir.create(rss_simple_dir, showWarnings = FALSE)
+
+library(SCENIC)
+
+# Load data
+auc_matrix <- readRDS(file.path(output_dir, "auc_matrix_matched.Rds"))
+sce <- readRDS(file.path(output_dir, "seurat_matched.Rds"))
+
+# Prepare cell annotations
+cellTypes <- data.frame(
+  row.names = colnames(sce),
+  celltype = sce$type
+)
+
+# Calculate RSS
+rss <- calcRSS(AUC = auc_matrix, 
+               cellAnnotation = cellTypes[colnames(auc_matrix), "celltype"])
+rss <- na.omit(rss)
+
+# Reorder treatments
+treatment_order <- c("NC", "Bi_PD1", "RT_PD1", "RT_Bi_PD1")
+rss_ordered <- rss[, treatment_order]
+
+# Generate plot
+pdf(file.path(rss_simple_dir, "rss_plot.pdf"), width = 10, height = 8)
+rssPlot <- plotRSS(rss_ordered)
+print(rssPlot$plot)
+dev.off()
+
+# Extract and save regulon order matching visual plot (bottom-to-top)
+plot_regulon_order <- rev(rssPlot$rowOrder)  # Reverse to match visual order
+
+# Save regulon list with file check
+regulon_file <- file.path(rss_simple_dir, "rss_regulons_plot_order.txt")
+write.table(plot_regulon_order, regulon_file, sep = "\t", 
+            row.names = FALSE, col.names = FALSE, quote = FALSE)
+
+# Check file was created and has content
+if (file.exists(regulon_file)) {
+  file_size <- file.info(regulon_file)$size
+  if (file_size == 0) {
+    warning(paste("File", regulon_file, "was created but is empty (0 bytes)"))
+  } else {
+    cat(paste("✓ Regulon file created:", basename(regulon_file), 
+              "Size:", file_size, "bytes\n"))
+  }
+} else {
+  stop(paste("ERROR: File", regulon_file, "was not created"))
+}
+
+# Save full RSS data with file check
+rss_data_file <- file.path(rss_simple_dir, "rss_scores_full.tsv")
+write.table(rssPlot$df, rss_data_file, sep = "\t", row.names = FALSE, quote = FALSE)
+
+if (file.exists(rss_data_file)) {
+  file_size <- file.info(rss_data_file)$size
+  if (file_size == 0) {
+    warning(paste("File", rss_data_file, "was created but is empty (0 bytes)"))
+  } else {
+    cat(paste("✓ RSS data file created:", basename(rss_data_file), 
+              "Size:", file_size, "bytes\n"))
+  }
+} else {
+  stop(paste("ERROR: File", rss_data_file, "was not created"))
+}
+
+cat("✓ All results saved to:", rss_simple_dir, "\n")
+```
+
+# Step7: Heatmap generation to compare (input variable how many top regulons want to plot) (default: 5 and 20)
+
+```{r}
+create_regulon_heatmaps <- function(output_dir, 
+                                    top_n_values = c(5, 20),
+                                    treatment_order = c("NC", "Bi_PD1", "RT_PD1", "RT_Bi_PD1")) {
+  
+  cat("Creating regulon heatmaps...\n")
+  
+  # Load required libraries
+  library(ComplexHeatmap)
+  library(circlize)
+  if (!requireNamespace("viridis", quietly = TRUE)) {
+    stop("Please install viridis package: install.packages('viridis')")
+  }
+  
+  top_regulons_dir <- file.path(output_dir, "top_regulons_analysis")
+  dir.create(top_regulons_dir, showWarnings = FALSE)
+  
+  # Check if files exist
+  avg_file <- file.path(output_dir, "avg_regulon_activity.Rds")
+  var_file <- file.path(output_dir, "regulon_variance.Rds")
+  
+  if (!file.exists(avg_file) || !file.exists(var_file)) {
+    stop("Input files not found. Check if avg_regulon_activity.Rds and regulon_variance.Rds exist in: ", output_dir)
+  }
+  
+  avg_activity <- readRDS(avg_file)
+  regulon_variance <- readRDS(var_file)
+  
+  # Check data structure
+  cat("Data loaded:\n")
+  cat("  Average activity matrix:", dim(avg_activity), "\n")
+  cat("  Regulon variance:", length(regulon_variance), "\n")
+  
+  # Ensure treatment order exists in data
+  missing_treatments <- setdiff(treatment_order, colnames(avg_activity))
+  if (length(missing_treatments) > 0) {
+    warning("Missing treatments in data: ", paste(missing_treatments, collapse = ", "))
+    treatment_order <- intersect(treatment_order, colnames(avg_activity))
+  }
+  
+  avg_activity <- avg_activity[, treatment_order, drop = FALSE]
+  sorted_regulons <- names(sort(regulon_variance, decreasing = TRUE))
+  
+  for(top_n in top_n_values) {
+    cat(sprintf("\nProcessing top %d regulons...\n", top_n))
+    
+    # Check if top_n is valid
+    if (top_n > length(sorted_regulons)) {
+      cat(sprintf("  Warning: Requested top %d but only %d regulons available.\n", 
+                  top_n, length(sorted_regulons)))
+      top_n <- length(sorted_regulons)
+    }
+    
+    top_regulons <- sorted_regulons[1:top_n]
+    heatmap_data <- avg_activity[top_regulons, , drop = FALSE]
+    
+    # Save CSV
+    details_df <- data.frame(
+      Rank = 1:top_n,
+      Regulon = top_regulons,
+      TF_Name = gsub("\\(\\+\\)|\\(\\-\\)", "", top_regulons),
+      Variance = round(regulon_variance[top_regulons], 6)
+    )
+    
+    for(treatment in colnames(heatmap_data)) {
+      details_df[[treatment]] <- round(heatmap_data[, treatment], 4)
+    }
+    
+    csv_file <- file.path(top_regulons_dir, sprintf("top%d_regulons.csv", top_n))
+    write.csv(details_df, csv_file, row.names = FALSE)
+    
+    # Verify CSV
+    if (file.exists(csv_file) && file.info(csv_file)$size > 0) {
+      cat(sprintf("  CSV saved: %s (%d bytes)\n", basename(csv_file), file.info(csv_file)$size))
+    } else {
+      cat(sprintf("  ERROR: CSV file not created properly: %s\n", csv_file))
+    }
+    
+    # Create heatmap with error handling
+    pdf_file <- file.path(top_regulons_dir, sprintf("heatmap_top%d_regulons.pdf", top_n))
+    
+    tryCatch({
+      pdf(pdf_file, width = 8, height = 6)  # Fixed reasonable dimensions
+      
+      hm <- Heatmap(heatmap_data,
+                    name = "Activity",
+                    col = viridis::viridis(100),
+                    column_title = sprintf("Top %d Variable Regulons", top_n),
+                    row_title = "Regulons",
+                    show_row_names = TRUE,
+                    row_names_gp = gpar(fontsize = ifelse(top_n <= 15, 10, 8)),
+                    column_names_gp = gpar(fontsize = 10),
+                    cluster_columns = FALSE,
+                    cluster_rows = FALSE)
+      
+      draw(hm)
+      dev.off()
+      
+      # Verify PDF
+      if (file.exists(pdf_file) && file.info(pdf_file)$size > 1000) {  # PDF should be >1KB
+        cat(sprintf("  PDF saved: %s (%d bytes)\n", basename(pdf_file), file.info(pdf_file)$size))
+      } else {
+        cat(sprintf("  WARNING: PDF file may be corrupted: %s (size: %d bytes)\n", 
+                    pdf_file, file.info(pdf_file)$size))
+      }
+      
+    }, error = function(e) {
+      cat(sprintf("  ERROR creating PDF: %s\n", e$message))
+      if (exists("dev.list()")) dev.off()
+    })
+  }
+  
+  cat("\nDone. Check output in:", top_regulons_dir, "\n")
+}
+
+# Test with debug
+create_regulon_heatmaps(output_dir = "pyscenic_results_20251209_170453",
+                        top_n_values = c(5, 20))
+```
+
+# Step8: RT_PD1 vs RT_Bi_PD1Heatmap for comparison only only
+
+```{r}
+
+cat("\n=== STEP 8: Comparing RT_PD1 vs RT_Bi_PD1 ===\n")
+
+rt_comparison_dir <- file.path(output_dir, "RT_PD1_vs_RT_Bi_PD1")
+dir.create(rt_comparison_dir, showWarnings = FALSE)
+
+avg_activity <- readRDS(file.path(output_dir, "avg_regulon_activity.Rds"))
+
+comparison_data <- avg_activity[, c("RT_PD1", "RT_Bi_PD1"), drop = FALSE]
+log2_fc <- log2((comparison_data[, "RT_Bi_PD1"] + 0.01) / (comparison_data[, "RT_PD1"] + 0.01))
+direction <- ifelse(log2_fc > 0, "Up", "Down")
+
+top_n <- 20
+sorted_fc <- log2_fc[order(abs(log2_fc), decreasing = TRUE)]
+top_regulons <- names(sorted_fc)[1:top_n]
+heatmap_data <- comparison_data[top_regulons, ]
+
+result_df <- data.frame(
+  Regulon = top_regulons,
+  TF_Name = gsub("\\(\\+\\)|\\(\\-\\)", "", top_regulons),
+  Log2FC_RT_Bi_PD1_vs_RT_PD1 = round(sorted_fc[top_regulons], 4),
+  Direction = direction[top_regulons],
+  RT_PD1 = round(heatmap_data[, "RT_PD1"], 4),
+  RT_Bi_PD1 = round(heatmap_data[, "RT_Bi_PD1"], 4),
+  stringsAsFactors = FALSE
+)
+
+csv_file <- file.path(rt_comparison_dir, "RT_comparison_regulons.csv")
+write.csv(result_df, csv_file, row.names = FALSE)
+
+# Check CSV
+if (file.exists(csv_file) && file.info(csv_file)$size > 0) {
+  cat("✓ CSV generated:", basename(csv_file), "\n")
+} else {
+  cat("✗ CSV generation failed\n")
+}
+
+library(ComplexHeatmap)
+library(circlize)
+
+pdf_file <- file.path(rt_comparison_dir, "RT_comparison_heatmap.pdf")
+pdf(pdf_file, width = 5, height = 7)
+
+Heatmap(heatmap_data,
+        name = "Activity",
+        col = viridis::viridis(100),
+        column_title = "RT_PD1 vs RT_Bi_PD1\nRegulon Activity",
+        row_title = "Top 20 Differential Regulons",
+        show_row_names = TRUE,
+        row_names_gp = gpar(fontsize = 9),
+        column_names_gp = gpar(fontsize = 10),
+        cluster_columns = FALSE,
+        cluster_rows = FALSE,
+        heatmap_legend_param = list(title = "Regulon\nActivity"))
+
+dev.off()
+
+# Check PDF
+if (file.exists(pdf_file) && file.info(pdf_file)$size > 1000) {
+  cat("✓ PDF generated:", basename(pdf_file), "\n")
+} else {
+  cat("✗ PDF generation failed\n")
+}
+
+cat("Done.\n")
+```
+
+# Step9: Violin plots Individual for interesting regulons (Jun and Mxd1)
+
+```{r}
+
+cat("\n=== STEP 9: Creating individual violin plots ===\n")
+
+library(ggplot2)
+library(ggpubr)
+library(dplyr)
+
+violin_dir <- file.path(output_dir, "violin_plots_final")
+dir.create(violin_dir, showWarnings = FALSE)
+
+auc_matrix <- readRDS(file.path(output_dir, "auc_matrix_matched.Rds"))
+sce <- readRDS(file.path(output_dir, "seurat_matched.Rds"))
+
+regulons <- c("Jun(+)", "Mxd1(+)")
+available_regulons <- regulons[regulons %in% rownames(auc_matrix)]
+
+comparisons <- list(
+  c("NC", "Bi_PD1"),
+  c("Bi_PD1", "RT_PD1"), 
+  c("RT_PD1", "RT_Bi_PD1")
+)
+
+if(length(available_regulons) > 0) {
+  
+  # Create individual plot for each regulon
+  for(reg in available_regulons) {
+    reg_clean <- gsub("\\(\\+\\)", "", reg)
+    
+    plot_data <- data.frame(
+      Activity = auc_matrix[reg, ],
+      Treatment = sce$type
+    )
+    
+    p <- ggplot(plot_data, aes(x = Treatment, y = Activity, fill = Treatment)) +
+      geom_violin(alpha = 0.7, trim = TRUE, width = 0.8) +
+      geom_boxplot(width = 0.2, fill = "white", outlier.shape = NA) +
+      scale_fill_brewer(palette = "Set2") +
+      theme_classic() +
+      theme(
+        axis.text.x = element_text(angle = 45, hjust = 1),
+        legend.position = "none"
+      ) +
+      labs(
+        title = paste(reg_clean, "Regulon Activity"),
+        x = "Treatment Group",
+        y = "AUC Score"
+      ) +
+      stat_compare_means(
+        comparisons = comparisons,
+        method = "wilcox.test",
+        label = "p.format",
+        size = 3.5,
+        tip.length = 0.02
+      )
+    
+    pdf_file <- file.path(violin_dir, paste0("violin_", reg_clean, ".pdf"))
+    pdf(pdf_file, width = 6, height = 5)
+    print(p)
+    dev.off()
+    
+    cat("✓ Created:", basename(pdf_file), "\n")
+  }
+  
+  # Save statistics
+  stats_list <- list()
+  for(reg in available_regulons) {
+    reg_clean <- gsub("\\(\\+\\)", "", reg)
+    
+    reg_stats <- data.frame(
+      Regulon = reg_clean,
+      Treatment = sce$type,
+      Activity = auc_matrix[reg, ]
+    ) %>%
+      group_by(Regulon, Treatment) %>%
+      summarize(
+        Mean = mean(Activity),
+        SD = sd(Activity),
+        N = n(),
+        .groups = 'drop'
+      )
+    
+    stats_list[[reg_clean]] <- reg_stats
+  }
+  
+  stats_df <- do.call(rbind, stats_list)
+  write.table(stats_df, file.path(violin_dir, "statistics.txt"), sep = "\t", row.names = FALSE)
+  
+  cat("✓ Statistics saved\n")
+  
+} else {
+  cat("Error: Regulons not found.\n")
+}
+
+cat("Done.\n")
+```
+
+# Step10: Check what is the downstream genes of specific TF
+
+```{r}
+Jun_targets <- find_tf_regulated_genes(
+  tf_name    = "Jun",
+  output_dir = output_dir
+)
+
+```
+
+
+# Last step for reproducable
+```{r}
+sessionInfo()
+```
+

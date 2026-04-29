@@ -1,0 +1,254 @@
+---
+title: "DEG"
+author: "Xuehan Li"
+date: "2026-02-26"
+output: html_document
+---
+```{r}
+outdir <- getwd()
+outdir
+```
+
+
+
+# Load the packages 
+
+```{r}
+library(pacman)
+pacman::p_load(Seurat, dplyr, ggplot2, magrittr, gtools, stringr, Matrix, tidyverse,
+               patchwork, data.table, RColorBrewer, ggpubr, ggsci, SCP, SingleR,
+               pheatmap, multtest, metap)
+
+```
+
+
+```{r}
+library(scRNAtoolVis)
+```
+
+
+# Load the seurat object 
+
+```{r}
+sce.Tcells <- readRDS("/mnt/home/lixuehan/Sce_Project/GJ24141/03_Tcell/sce_Tcells_res04_clusters_final_annotated.rds")
+```
+
+```{r}
+table(sce.Tcells$cell_type, sce.Tcells$type)
+```
+
+# DEG of clusters
+
+```{r}
+# ---- Create DEG subfolder ----
+deg_dir <- file.path(outdir, "DEG_cluster_markers_Tcells")
+
+if (!dir.exists(deg_dir)) {
+  dir.create(deg_dir)
+}
+
+deg_dir
+```
+```{r}
+# ---- Cluster markers (DEG) ----
+cluster.markers <- FindAllMarkers(
+  object = sce.Tcells,          # <- use your T cell object here
+  only.pos = FALSE,
+  min.pct = 0.25,
+  logfc.threshold = 1
+)
+
+# ---- Save into DEG folder ----
+write.csv(
+  cluster.markers,
+  file = file.path(deg_dir, "Tcells_cluster_markers_all.csv"),
+  row.names = FALSE
+)
+```
+
+```{r}
+# ---- Load combined cluster marker CSV ----
+cluster.markers <- read.csv(file.path(deg_dir, "Tcells_cluster_markers_all.csv"))
+
+# ---- Volcano plot ----
+p_volcano <- jjVolcano(
+  diffData = cluster.markers,
+  legend.position = c(0.10, 0.95),
+  size = 2.5
+)
+```
+
+
+```{r}
+p_volcano
+```
+
+
+```{r}
+ggsave(
+  filename = file.path(deg_dir, "Tcells_cluster_markers_volcano.pdf"),
+  plot = p_volcano,
+  width = 16, height = 8, dpi = 300
+)
+```
+
+# DEG of treatments
+
+```{r}
+# outdir already defined
+# outdir <- getwd()
+
+treat_dir <- file.path(outdir, "DEG_treatment_Tcells")
+
+if (!dir.exists(treat_dir)) {
+  dir.create(treat_dir)
+}
+
+treat_dir
+```
+
+1) Set desired order + identities
+```{r}
+# ---- Desired cluster order (T cells) ----
+desired_order <- c(
+  "CCR6_CD4_Memory_T",
+  "CCR7_CD4_Naive_T",
+  "CD8_GZMB_Cytotoxic_T",
+  "CD8_GZMK_T",
+  "CD8_MKI67_Cycling_T",
+  "NK_cells",
+  "Treg"
+)
+
+# ---- Set cluster identities (adjust cluster_col if needed) ----
+cluster_col <- "cell_type"   # <-- change to your cluster column in sce.Tcells metadata
+
+sce.Tcells[[cluster_col]] <- factor(sce.Tcells[[cluster_col, drop = TRUE]], levels = desired_order)
+Idents(sce.Tcells) <- sce.Tcells[[cluster_col, drop = TRUE]]
+
+print("New cluster order:")
+print(levels(sce.Tcells[[cluster_col, drop = TRUE]]))
+```
+2) Auto-detect the 2 treatment levels from a column (no manual assignment)
+
+```{r}
+# ---- Treatment column (auto-detect levels) ----
+treat_col <- "type"   # <-- change if your treatment column is named differently
+
+treat_levels <- unique(as.character(sce.Tcells[[treat_col, drop = TRUE]]))
+treat_levels <- treat_levels[!is.na(treat_levels)]
+
+stopifnot(length(treat_levels) == 2)  # must be exactly 2 treatments
+treat_1 <- treat_levels[1]
+treat_2 <- treat_levels[2]
+
+message("Using treatment comparison: ", treat_1, " vs ", treat_2)
+```
+3) Loop through clusters in your order, run DEG, save one combined CSV 
+
+```{r}
+min.pct <- 0.25
+logfc.threshold <- 1
+only.pos <- FALSE
+
+all_markers <- list()
+
+for (cl in desired_order) {
+  if (cl %in% levels(Idents(sce.Tcells))) {
+    subset_obj <- subset(sce.Tcells, idents = cl)
+
+    # safety: ensure both treatments exist in this cluster
+    tab <- table(subset_obj[[treat_col, drop = TRUE]])
+    if (!(treat_1 %in% names(tab) && treat_2 %in% names(tab))) next
+
+    markers <- FindMarkers(
+      subset_obj,
+      random.seed = 42,
+      group.by = treat_col,
+      ident.1 = treat_1,
+      ident.2 = treat_2,
+      only.pos = only.pos,
+      min.pct = min.pct,
+      logfc.threshold = logfc.threshold
+    )
+
+    markers$cluster <- cl
+    markers$gene <- gsub("\\.\\.\\..*", "", rownames(markers))
+    all_markers[[cl]] <- markers
+  }
+}
+
+treat_deg <- do.call(rbind, all_markers)
+```
+
+```{r}
+table(sce.Tcells$cell_type, sce.Tcells[[treat_col, drop = TRUE]])
+```
+
+Save treatment DEG object to CSV
+```{r}
+write.csv(
+  treat_deg,
+  file = file.path(treat_dir, "Tcells_treatment_DEGs.csv"),
+  row.names = FALSE
+)
+```
+
+
+```{r}
+# ---- Read treatment DEG CSV from the new folder ----
+treat_deg <- read.csv(
+  file.path(treat_dir, "Tcells_treatment_DEGs.csv")
+)
+
+head(treat_deg)
+```
+
+
+```{r}
+# ---- Set desired cluster order ----
+desired_order <- c(
+  "CCR6_CD4_Memory_T",
+  "CCR7_CD4_Naive_T",
+  "CD8_GZMB_Cytotoxic_T",
+  "CD8_GZMK_T",
+  "CD8_MKI67_Cycling_T",
+  "NK_cells",
+  "Treg"
+)
+
+treat_deg$cluster <- factor(treat_deg$cluster, levels = desired_order)
+```
+
+Optional since this data have sex gene dominate the different so filter X chromosome gene out from the DEGs
+
+```{r}
+# genes to remove (edit as you like)
+# Remove genes starting with Y chromosome markers
+treat_deg_filt <- treat_deg[!grepl("^RPS4Y|^DDX3Y|^USP9Y|^UTY|^KDM5D|^EIF1AY|^ZFY|^XIST|^TSIX", 
+                                   treat_deg$gene), ]
+```
+
+Volcano plot 
+```{r}
+# ---- Volcano plot (treatment DEG) ----
+p_treat_volcano <- jjVolcano(
+  diffData = treat_deg_filt,
+  legend.position = c(0.1, 0.95),
+  size = 2.5
+)
+```
+```{r}
+p_treat_volcano
+```
+```{r}
+# ---- Save treatment volcano plot ----
+ggsave(
+  filename = file.path(treat_dir, "Tcells_treatment_DEGs_volcano.pdf"),
+  plot = p_treat_volcano,
+  width = 10,
+  height = 6,
+  dpi = 300
+)
+```
+

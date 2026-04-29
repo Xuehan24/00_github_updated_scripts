@@ -1,0 +1,1156 @@
+---
+title: "Subset_and_anno_Tcells"
+author: "Xuehan Li"
+date: "2025-12-10"
+output: html_document
+---
+
+# Step0: Setup
+
+## Set directory
+```{r}
+# Set directory ====
+getwd()
+```
+## Load libararies
+
+```{r}
+library(scRNAseq)
+library(Seurat)
+library(dplyr)
+library(ggplot2)
+library(magrittr)
+library(gtools)
+library(stringr)
+library(Matrix)
+library(tidyverse)
+library(patchwork)
+library(data.table)
+library(RColorBrewer)
+library(ggpubr)
+library(ggsci)
+library(harmony)
+library(clustree)
+```
+## Create organized subdirectories
+
+```{r}
+getwd()
+dir.create("01_Clustering", showWarnings = FALSE)
+dir.create("02_Marker_Discovery", showWarnings = FALSE)
+dir.create("03_Annotation", showWarnings = FALSE)
+dir.create("04_Visualization", showWarnings = FALSE)
+dir.create("05_Composition_Analysis", showWarnings = FALSE)
+dir.create("06_Final_Outputs", showWarnings = FALSE)
+  
+```
+# Step1: Subset tumor out from the celltype object and save
+
+```{r}
+sce.celltype <- readRDS("/mnt/home/lixuehan/Sce_Project/20260421_Liu/02_Celltypeanno/sce_celltype_annotated.rds")
+table(sce.celltype$cell_type)
+```
+
+```{r}
+# Subset to only tumor cells 
+sce.Tcells <- subset(sce.celltype, subset = cell_type == "T cells")
+saveRDS(sce.Tcells, file = "sce_Tcells.rds")
+sce.Tcells
+
+```
+
+# Step2: Subcluster of T cells
+```{r}
+sce <- sce.Tcells
+```
+
+
+```{r}
+setwd("01_Clustering")
+
+# Remove batch effect using Harmony =====
+scRNA_harmony <- NormalizeData(sce) %>%
+  FindVariableFeatures() %>%
+  ScaleData() %>%
+  RunPCA(verbose=FALSE)
+
+# Visualization of variable features
+plot1 <- VariableFeaturePlot(scRNA_harmony)
+plot2 <- LabelPoints(plot=plot1, points=head(VariableFeatures(scRNA_harmony),10), repel=TRUE, size=2.5)
+ggsave(plot2, file="VariableFeatures.pdf", width=6, height=6)
+
+# PCA plot
+DimPlot(scRNA_harmony, reduction="pca", group.by="orig.ident")
+ggsave(file="PCA_Dimplot.pdf", width=8, height=6)
+
+# Elbow plot for dimensionality selection
+elbowplot <- ElbowPlot(scRNA_harmony, ndims=50)
+ggsave(elbowplot, file="elbowplot.pdf", width=6, height=6)
+
+# Determine optimal PC number
+pc.nums=30
+scRNA_harmony <- JackStraw(scRNA_harmony, num.replicate=100, dims=pc.nums)
+scRNA_harmony <- ScoreJackStraw(scRNA_harmony, dims=1:pc.nums)
+jackstrawplot <- JackStrawPlot(scRNA_harmony, dims=1:pc.nums)
+ggsave(jackstrawplot, file="jackstrawplot.pdf", width=6, height=6)
+
+# Run Harmony for batch correction
+system.time({scRNA_harmony <- RunHarmony(scRNA_harmony, group.by.vars="orig.ident")})
+
+# Find neighbors and clusters at multiple resolutions
+scRNA_harmony <- FindNeighbors(scRNA_harmony, reduction="harmony", dims=1:pc.nums)
+scRNA_harmony <- FindClusters(
+  object=scRNA_harmony,
+  resolution=c(seq(.1,1,.2))
+)
+
+# Visualize clustering tree
+clustreeplot <- clustree(scRNA_harmony@meta.data, prefix="RNA_snn_res.")  
+ggsave(clustreeplot, file="clustreeplot.pdf", width=12, height=10)
+
+saveRDS(scRNA_harmony, "sce_Tcells_harmony.rds")
+```
+
+# For this use resolution 0.5
+```{r}
+# Select optimal resolution (0.1 based on your analysis)
+
+scRNA_harmony <- readRDS("/mnt/home/lixuehan/Sce_Project/20260421_Liu/03_Tcellanno/01_Clustering/sce_Tcells_harmony.rds")
+scRNA_harmony <- FindClusters(scRNA_harmony, resolution=0.5)
+table(scRNA_harmony@active.ident, scRNA_harmony$type)
+
+# Dimensionality reduction with t-SNE and UMAP
+scRNA_harmony <- RunTSNE(scRNA_harmony, reduction="harmony", dims=1:pc.nums)
+scRNA_harmony <- RunUMAP(scRNA_harmony, reduction="harmony", dims=1:pc.nums)
+
+# Visualize clustering results
+plot1 <- DimPlot(scRNA_harmony, reduction="tsne", group.by="orig.ident")
+plot2 <- DimPlot(scRNA_harmony, reduction="tsne", label=T)
+plot3 <- DimPlot(scRNA_harmony, reduction="umap", group.by="orig.ident")
+plot4 <- DimPlot(scRNA_harmony, reduction="umap", label=T)
+
+ggsave(plot1|plot2, file="tsneplot.pdf", width=12, height=6)
+ggsave(plot3|plot4, file="umapplot.pdf", width=12, height=6)
+
+saveRDS(scRNA_harmony, "sce_final_Tcells_res05.rds")
+
+cat("Step 1: Clustering completed. Outputs saved in 01_Clustering/\n")
+setwd("..")
+```
+
+# Step3: Marker Discovery
+
+```{r}
+getwd()
+list.files()
+
+```
+
+
+```{r}
+setwd("02_Marker_Discovery")
+
+# Load clustered data
+scRNA_harmony <- readRDS("/mnt/home/lixuehan/Sce_Project/20260421_Liu/03_Tcellanno/sce_final_Tcells_res05.rds")
+sce <- scRNA_harmony
+
+
+# Find marker genes for all clusters
+markers <- FindAllMarkers(scRNA_harmony,
+                          logfc.threshold = 0.25,
+                          min.pct = 0.75,
+                          only.pos = T)
+
+write.csv(markers, file = "cluster_markers.csv", row.names = FALSE)
+```
+
+#  Find NKT-like expression by cluster
+
+```{r}
+NKT_markers <- c("CD3D", "CD3E", "TRAC", "CD8A", "CD8B", "NKG7", "KLRD1", "NCR1", "FCGR3A")
+
+dotplot_nkt <- DotPlot(
+  sce,
+  features = NKT_markers,
+  group.by = "seurat_clusters",
+  scale = FALSE
+) +
+  RotatedAxis() +
+  scale_color_viridis_c()
+
+dotplot_nkt
+```
+
+
+# Find CD4/CD8/NK
+```{r}
+FeaturePlot(
+  object = sce,
+  features = c(
+    # T cell lineage
+    "CD4", "CD8A", "CD8B",
+    "TRAC", "CD3D", "CD3E",
+    # NK lineage
+    "NKG7", "GNLY", "KLRD1", "TYROBP"
+  ),
+  ncol = 4
+)
+
+
+```
+
+```{r}
+CD4_CD8_NK <- c(
+  # Pan-T + lineage
+  "CD3D","CD3E","TRAC",
+  "CD4","CD8A","CD8B",
+  # Pan-NK
+  "NKG7","GNLY","KLRD1","TYROBP"
+)
+
+
+dotplot <- DotPlot(
+  sce,
+  features = CD4_CD8_NK,
+  group.by = "seurat_clusters",
+  scale = FALSE
+) +
+  RotatedAxis() +
+  scale_color_viridis_c()
+
+
+```
+
+# Testing HEATMAP 
+
+```{r}
+source("/mnt/home/lixuehan/00_github_updated_scripts/root_git_functions/generate_marker_heatmap_cellmode.R")
+is.function(generate_marker_heatmap_cells)
+```
+
+```{r}
+
+CD4_CD8_NK_panel <- list(
+  Pan_T = c(
+    "CD3D", "CD3E"
+  ),
+  
+  CD4_lineage = c(
+    "CD4"
+  ),
+  
+  CD8_lineage = c(
+    "CD8A", "CD8B"
+  ),
+  
+  Treg = c(
+    "FOXP3", "IL2RA"
+  ),
+  
+  NK_lineage = c(
+    "NKG7", "GNLY"
+  )
+)
+
+
+
+
+```
+
+```{r}
+generate_marker_heatmap_cells(
+  marker_genes = CD4_CD8_NK_panel,
+  seurat_obj = sce
+)
+
+
+```
+
+# Testing with stacked vln plot
+
+```{r}
+source("/mnt/home/lixuehan/00_github_updated_scripts/root_git_functions/Beauty_Stacked_Violin_with_annotation.R")
+is.function(plot_stacked_violin_with_annotation)
+```
+
+
+```{r}
+plot_stacked_violin_with_annotation(
+  sce = sce,
+  features = CD4_CD8_NK_panel,
+  manual_width = 10,
+  output_file = "Tcell_stacked_violin.pdf"
+)
+```
+
+
+# Markers
+# Markers using FindAllMarkers
+```{r}
+# Find marker genes for all clusters
+markers <- FindAllMarkers(scRNA_harmony,
+                          logfc.threshold = 1,
+                          min.pct = 0.5,
+                          only.pos = T)
+
+write.csv(markers, file = "cluster_markers.csv", row.names = FALSE)
+```
+# Markers using FindMarkers
+```{r}
+clusters <- levels(Idents(sce))
+
+```
+
+```{r}
+marker_list <- lapply(clusters, function(cl) {
+
+  mk <- FindMarkers(
+    object = sce,
+    ident.1 = cl,
+    ident.2 = NULL,
+    only.pos = TRUE
+  )
+
+  if (nrow(mk) == 0) return(NULL)
+
+  mk$gene <- rownames(mk)
+  mk$cluster <- cl
+  mk
+})
+
+```
+
+```{r}
+markers_all <- do.call(rbind, marker_list)
+
+# Reorder columns nicely
+markers_all <- markers_all[, c(
+  "cluster",
+  "gene",
+  "avg_log2FC",
+  "pct.1",
+  "pct.2",
+  "p_val",
+  "p_val_adj"
+)]
+
+write.csv(
+  markers_all,
+  file = "FindMarkers_per_cluster_vs_rest.csv",
+  row.names = FALSE
+)
+
+```
+
+# Based on biological markers to distinguish
+
+```{r}
+features <- list(
+
+  ## ===============================
+  ## CD4+ T cell subtypes
+  ## ===============================
+  CD4_Naive = c(
+    "CCR7", "SELL", "TCF7", "IL7R", "GPR183", "LEF1", "LTB"
+  ),
+
+  CD4_Central_Memory = c(
+    "CCR7", "HSPA6", "MT1E", "MT1F", "CLDND1", "CD69",
+    "GPR183", "IL7R", "KLF2", "TOB1"
+  ),
+
+  CD4_Effector_Memory = c(
+    "RPS19", "DUSP2", "CD44"
+  ),
+
+  CD4_Th1_like = c(
+    "UCP2", "APCB1B", "TBX21", "IFNG"
+  ),
+
+  CD4_Th17_like = c(
+    "LINC00513", "AC016831.7", "ADAM19", "XIST",
+    "RORA", "IL17A", "IL17F", "RORC", "IL23R",
+    "CTSH", "CAGC"
+  ),
+
+  CD4_Tfh = c(
+    "CXCL13", "CTLA4", "BATF", "PDCD1",
+    "ICOS", "TNFRSF8", "BCL6", "TOX"
+  ),
+
+  CD4_Treg = c(
+    "FOXP3", "IL2RA", "CTLA4", "TIGIT",
+    "TNFRSF18", "MAGEH1", "SAT1",
+    "CCR8", "IKZF2", "IL10", "BATF"
+  ),
+
+  ## ===============================
+  ## CD8+ T cell subtypes
+  ## ===============================
+  CD8_Naive = c(
+    "CCR7", "SELL", "S100A8", "CST3",
+    "AC020916.1", "IL7R", "LEF1", "TCF7"
+  ),
+
+  CD8_Central_Memory = c(
+    "CLND1", "RPS26", "GZMK", "CD44",
+    "EOMES", "CD28", "CCR7", "DKK3"
+  ),
+
+  CD8_Effector_Memory = c(
+    "DUSP2", "GZMK", "CX3CR1"
+  ),
+
+  CD8_Teff = c(
+    "FGFBP2", "CX3CR1", "FCGR3A", "XLRG1",
+    "IFNG", "GZMB", "GZMH", "PRF1",
+    "NKG7", "GNLY"
+  ),
+
+  CD8_Trm = c(
+    "XCL1", "XCL2", "IL7R", "PRDM1",
+    "TGFBR2", "ITGAL"
+  ),
+
+  CD8_Tex = c(
+    "CXCL13", "TIGIT", "CTLA4", "PDCD1",
+    "LAG3", "HAVCR2", "ENTPD1",
+    "TOX", "TOX2", "LAYN", "TNFRSF9"
+  ),
+
+  CD8_Temma = c(
+    "FGFBP2", "ADGRG1", "FCGR3A"
+  ),
+
+  CD8_Cytotoxic = c(
+    "NKG7", "PRF1", "GZMK", "GZMA",
+    "GZMB", "GZMH", "IFNG"
+  ),
+
+  CD8_Stress_Response = c(
+    "HSPA1A", "HSPA1B"
+  ),
+
+  CD8_pTEX = c(
+    "TCF7", "CD27", "CD28", "EOMES"
+  ),
+
+  ## ===============================
+  ## Unconventional T cells
+  ## ===============================
+  NKT = c(
+    "EOMES", "XCL1", "XCL2", "CXCR6",
+    "TIGIT", "LAG3"
+  ),
+
+  MAIT = c(
+    "TRAV1-2", "SLC4A10", "GZMK",
+    "KLRB1", "RORC", "RORA"
+  ),
+
+  IEL = c(
+    "CD160", "KIR2DL4", "TMIGD2", "ITGAE"
+  ),
+
+  DNT = c(
+    "GZMK"
+  )
+)
+```
+
+
+```{r}
+generate_marker_heatmap(
+  marker_genes = features,
+  seurat_obj   = sce
+)
+
+```
+```{r}
+# 1. Keep only genes present in the object
+features_clean <- lapply(features, function(g) {
+  intersect(g, rownames(sce))
+})
+
+# 2. Remove empty groups
+features_clean <- features_clean[sapply(features_clean, length) > 0]
+
+# 3. Deduplicate genes across groups (keep first occurrence)
+all_genes <- unlist(features_clean)
+keep <- !duplicated(all_genes)
+
+features_nodup <- split(
+  all_genes[keep],
+  rep(names(features_clean), sapply(features_clean, length))[keep]
+)
+
+```
+
+
+```{r}
+p_dot <- DotPlot(
+  object   = sce,
+  features = features_nodup,
+  assay    = "RNA",
+  group.by = "seurat_clusters"   # or "cell_type"
+) +
+  RotatedAxis() +
+  scale_color_viridis_c(option = "viridis") +
+  scale_size(range = c(0, 6)) +
+  theme_classic(base_size = 12) +
+  labs(
+    title = "T cell subtype marker expression",
+    x = "Markers",
+    y = "Cluster"
+  )
+
+
+```
+```{r}
+ggsave(
+  "Tcell_marker_DotPlot.pdf",
+  plot = p_dot,
+  width = 30,
+  height = 6,
+  device = "pdf",
+  useDingbats = FALSE
+)
+
+```
+
+##  Loop through
+```{r}
+
+pdf(
+  file = "Tcell_marker_DotPlots_all_subtypes.pdf",
+  width = 10,
+  height = 4,
+  useDingbats = FALSE
+)
+
+for (grp in names(features)) {
+
+  genes_use <- features[[grp]]
+  genes_use <- genes_use[genes_use %in% rownames(sce)]
+
+  if (length(genes_use) == 0) next
+
+  p <- DotPlot(
+    object   = sce,
+    features = genes_use,
+    assay    = "RNA",
+    group.by = "seurat_clusters"   # or "cell_type"
+  ) +
+    RotatedAxis() +
+    scale_color_viridis_c(option = "viridis") +
+    scale_size(range = c(0, 6)) +
+    theme_classic(base_size = 12) +
+    labs(
+      title = paste(grp, "markers"),
+      x = "Markers",
+      y = "Cluster"
+    )
+
+  print(p)   # ← each print = one page
+}
+
+dev.off()
+
+
+```
+
+
+
+
+
+
+```{r}
+CD8_Tcells<- c(
+  "CD8A",
+  "CD8B",
+  "NKG7",
+  "GNLY",
+  "PRF1"
+)
+
+dotplot <- DotPlot(
+  sce,
+  features = CD8_Tcells,
+  group.by = "seurat_clusters",  # or "celltype" if you renamed
+  scale = FALSE                  # important for real expression
+) +
+  RotatedAxis() +
+  scale_color_viridis_c()
+
+dotplot
+
+
+```
+
+```{r}
+Treg_core <- c(
+  "FOXP3",
+  "IL2RA",   # CD25
+  "CTLA4"
+)
+
+dotplot <- DotPlot(
+  sce,
+  features = Treg_core,
+  group.by = "seurat_clusters",  # or "celltype" if you renamed
+  scale = FALSE                  # important for real expression
+) +
+  RotatedAxis() +
+  scale_color_viridis_c()
+
+dotplot
+```
+
+
+# Check the gene marker and function for each cluster 
+
+## Test genes 
+```{r}
+
+Genes <-c("CCR7", "IL7R", "TCF7", "LEF1", "LTB", "MAL")
+
+
+
+DotPlot(
+  sce,
+  Genes,
+  group.by = "seurat_clusters"
+) + RotatedAxis()
+
+
+```
+
+## Cluster0 CD8_EffectorMemory_T
+```{r}
+CD8_EffectorMemory_T <- c(
+  "CD8A",
+  "GZMK",
+  "GZMB",
+  "NKG7",
+  "CCL5"
+)
+
+
+
+DotPlot(
+  sce,
+  CD8_EffectorMemory_T,
+  group.by = "seurat_clusters"
+) + RotatedAxis()
+
+
+```
+
+## Cluster1  CD4_Naive_T
+ 
+```{r}
+feature_clu2 <- c(
+  "CD4",
+  "CCR7",
+  "TCF7",
+  "IL7R",
+  "GIMAP7",
+  "BACH2"
+)
+
+
+dotplot <- DotPlot(
+  sce,
+  features = feature_clu2,
+  group.by = "seurat_clusters",  # or "celltype" if renamed
+  scale = FALSE
+) +
+  RotatedAxis() +
+  scale_color_viridis_c()
+
+dotplot
+
+```
+
+
+
+## Cluster2,5
+
+```{r}
+m0 <- FindMarkers(sce, ident.1 = 2, ident.2 = NULL, only.pos = TRUE)
+head(m0, 20)
+```
+
+```{r}
+NK_cells <- c(
+  "Ncr1", "Tyrobp", "Fcer1g",
+  "Prf1", "Klra4"
+)
+
+dotplot <- DotPlot(
+  sce,
+  features = NK_cells,
+  group.by = "seurat_clusters",
+  scale = FALSE
+) +
+  RotatedAxis() +
+  scale_color_viridis_c()
+
+dotplot
+
+```
+
+## Cluster3
+
+```{r}
+m3 <- FindMarkers(
+  sce,
+  ident.1 = 3,
+  ident.2 = NULL,
+  only.pos = TRUE,
+  logfc.threshold = 0.25,
+  min.pct = 0.1
+)
+
+head(m3[order(-m3$avg_log2FC), ], 20)
+
+```
+```{r}
+CD4_Effector_Tcells <- c(
+  "Cd4",
+  "Tnfsf8",
+  "Tnfsf11",
+  "Ramp3"
+)
+
+
+dotplot <- DotPlot(
+  sce,
+  features = CD4_Effector_Tcells,
+  group.by = "seurat_clusters",
+  scale = FALSE
+) +
+  RotatedAxis() +
+  scale_color_viridis_c()
+
+dotplot
+
+```
+
+## Cluster4 
+```{r}
+cluster4_markers <- FindMarkers(
+  sce,
+  ident.1 = 4,
+  ident.2 = NULL,
+  only.pos = TRUE,
+  logfc.threshold = 0.25,
+  min.pct = 0.2
+)
+
+# View top markers
+head(
+  cluster4_markers[order(-cluster4_markers$avg_log2FC), ],
+  20
+)
+
+
+```
+
+```{r}
+Proliferating_Tcells <- c(
+  "Mki67",
+  "Top2a",
+  "Esco2",
+  "Kif4",
+  "Kif18b"
+)
+
+```
+
+```{r}
+dotplot <- DotPlot(
+  sce,
+  features = Proliferating_Tcells,
+  group.by = "seurat_clusters",
+  scale = FALSE
+) +
+  RotatedAxis() +
+  scale_color_viridis_c()
+
+dotplot
+
+```
+
+## Cluster6
+
+```{r}
+cluster6_markers <- FindMarkers(
+  sce,
+  ident.1 = 6,
+  ident.2 = NULL,
+  only.pos = TRUE,
+  logfc.threshold = 0.25,
+  min.pct = 0.2
+)
+
+# View top markers
+head(
+  cluster6_markers[order(-cluster6_markers$avg_log2FC), ],
+  20
+)
+
+```
+```{r}
+Treg <- c(
+  "Foxp3",
+  "Il10",
+  "Itgb8",
+  "Klrg1"
+)
+
+```
+
+```{r}
+dotplot <- DotPlot(
+  sce,
+  features = Treg,
+  group.by = "seurat_clusters",
+  scale = FALSE
+) +
+  RotatedAxis() +
+  scale_color_viridis_c()
+
+dotplot
+
+```
+
+## Cluster7
+
+```{r}
+cluster7_markers <- FindMarkers(
+  sce,
+  ident.1 = 7,
+  ident.2 = NULL,
+  only.pos = TRUE,
+  logfc.threshold = 0.25,
+  min.pct = 0.2
+)
+
+# View top markers
+head(
+  cluster7_markers[order(-cluster7_markers$avg_log2FC), ],
+  20
+)
+
+```
+
+```{r}
+CD161_InnateLike_Tcells <- c(
+  "Klrb1a",
+  "Klrb1b",
+  "Tmem176b",
+  "Arrdc4",
+  "Serpine2"
+)
+
+```
+
+
+```{r}
+dotplot <- DotPlot(
+  sce,
+  features = CD161_InnateLike_Tcells,
+  group.by = "seurat_clusters",
+  scale = FALSE
+) +
+  RotatedAxis() +
+  scale_color_viridis_c()
+
+dotplot
+
+```
+
+## Cluster8
+
+```{r}
+cluster8_markers <- FindMarkers(
+  sce,
+  ident.1 = 8,
+  ident.2 = NULL,
+  only.pos = TRUE,
+  logfc.threshold = 0.25,
+  min.pct = 0.2
+)
+
+# View top markers
+head(
+  cluster8_markers[order(-cluster8_markers$avg_log2FC), ],
+  20
+)
+
+```
+```{r}
+GammaDelta_T17_cells <- c(
+  "Trgc1",
+  "Il17a",
+  "Il23r",
+  "Scart1",
+  "Blk"
+)
+
+```
+
+```{r}
+dotplot <- DotPlot(
+  sce,
+  features = GammaDelta_T17_cells,
+  group.by = "seurat_clusters",
+  scale = FALSE
+) +
+  RotatedAxis() +
+  scale_color_viridis_c()
+
+dotplot
+
+```
+
+## Cluster9
+
+```{r}
+cluster9_markers <- FindMarkers(
+  sce,
+  ident.1 = 9,
+  ident.2 = NULL,
+  only.pos = TRUE,
+  logfc.threshold = 0.25,
+  min.pct = 0.2
+)
+
+# View top markers
+head(
+  cluster9_markers[order(-cluster9_markers$avg_log2FC), ],
+  20
+)
+
+```
+```{r}
+Interferon_Stimulated_Tcells <- c(
+  "Ifit3",
+  "Ifit2",
+  "Mx1",
+  "Mx2",
+  "Rsad2",
+  "Cmpk2"
+)
+
+```
+
+```{r}
+dotplot <- DotPlot(
+  sce,
+  features = Interferon_Stimulated_Tcells,
+  group.by = "seurat_clusters",
+  scale = FALSE
+) +
+  RotatedAxis() +
+  scale_color_viridis_c()
+
+dotplot
+
+```
+
+
+
+```{r}
+# Count cells per cluster
+cluster_sizes <- table(sce$seurat_clusters)
+
+# Identify clusters with >= 100 cells
+clusters_keep <- names(cluster_sizes[cluster_sizes >= 100])
+
+# Subset Seurat object
+sce_filtered <- subset(
+  sce,
+  subset = seurat_clusters %in% clusters_keep
+)
+
+# Check result
+table(sce_filtered$seurat_clusters)
+
+```
+```{r}
+saveRDS(
+  sce_filtered,
+  file = "01_Clustering/sce_Tcells_res04_filtered_min100cells.rds"
+)
+
+```
+
+```{r}
+sce <- sce_filtered
+```
+
+# Step 4: Visualize
+
+# DOTPLOT
+```{r}
+marker_genes <- list(
+
+  # Exhausted CD8 T cells (cluster 0)
+  "Exhausted_CD8_Tcells" = c(
+    "Cd8a", "Cd8b1",
+    "Pdcd1", "Themis"
+  ),
+
+  # Naive CD8 T cells (cluster 1)
+  "Naive_CD8_Tcells" = c(
+    "Tcf7", "Ly6c2", "Sidt1",
+    "Fgf13"
+  ),
+
+  # NK cells (clusters 2 & 5)
+  "NK_cells" = c(
+    "Ncr1", "Tyrobp",
+    "Fcer1g", "Prf1"
+  ),
+  
+  
+  "CD4_Effector_Tcells" <- c(
+  "Cd4",
+  "Tnfsf8",
+  "Tnfsf11",
+  "Ramp3"
+  ),
+  
+
+  # Proliferating T cells (cluster 4)
+  "Proliferating_Tcells" = c(
+    "Mki67", "Top2a",
+    "Esco2", "Kif4"
+  ),
+
+  # Regulatory T cells (cluster 6)
+  "Treg" = c(
+    "Foxp3", "Il10",
+    "Itgb8", "Klrg1"
+  ),
+
+  # γδ T17 cells (cluster 8)
+  "GammaDelta_T17_cells" = c(
+    "Trgc1", "Il17a",
+    "Il23r", "Scart1",
+    "Blk"
+  ),
+
+  # Interferon-stimulated T cells (cluster 9)
+  "Interferon_Stimulated_Tcells" = c(
+    "Ifit3", "Ifit2",
+    "Mx1", "Mx2",
+    "Rsad2", "Cmpk2"
+  )
+)
+
+```
+
+```{r}
+# Generate comprehensive dotplot
+dotplot <- DotPlot(
+  sce,
+  features = marker_genes,
+  group.by = "seurat_clusters",
+  scale = FALSE
+) +
+  RotatedAxis() +
+  scale_color_gradient2(
+    low = "blue",
+    mid = "white",
+    high = "red"
+  ) +
+  ggtitle("T cell subtype marker expression")
+
+
+dotplot
+
+
+```
+
+# HEATMAP
+
+```{r}
+names(marker_genes)
+lengths(marker_genes)
+
+```
+```{r}
+marker_genes_filtered <- lapply(
+  marker_genes,
+  function(g) g[g %in% rownames(sce)]
+)
+marker_genes_filtered <- marker_genes_filtered[lengths(marker_genes_filtered) > 0]
+
+generate_marker_heatmap(
+  marker_genes = marker_genes_filtered,
+  seurat_obj   = sce,
+  group.by     = "seurat_clusters",
+  pdf.dir      = "04_Visualization",
+  pdf.prefix   = "Tcell_marker_heatmap",
+  object.name  = "clusters0_9"
+)
+
+```
+# Annotate the seurat object 
+
+## Final cluster → cell type definition (clusters 0–9 only)
+
+```{r}
+cluster_to_celltype <- c(
+  "0" = "CD8_C1",
+  "1" = "CD4_C1",
+  "2" = "Treg",
+  "3" = "CD8_C2",
+  "4" = "Treg",
+  "5" = "CD4_C2",
+  "6" = "CD8_C3",
+  "7" = "NK_cells",
+  "8" = "Treg",
+  "9" = "NK_cells",
+  "10" = "CD4_C3"
+)
+
+```
+
+## Add cell type annotation to Seurat object (exactly once)
+
+```{r}
+sce$cell_type <- factor(
+  unname(cluster_to_celltype[as.character(sce$seurat_clusters)]),
+  levels = unique(cluster_to_celltype)
+)
+
+```
+
+```{r}
+Idents(sce) <- sce$cell_type
+```
+
+```{r}
+table(Idents(sce))
+```
+```{r}
+table(sce$orig.ident, sce$cell_type)
+```
+
+
+# FINAL: Save the annotated Seurat object
+
+```{r}
+saveRDS(
+  sce,
+  file = "sce_Tcells_first_annotation.rds"
+)
+
+```
+
+
+

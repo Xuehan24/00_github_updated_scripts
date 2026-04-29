@@ -3,8 +3,8 @@ plot_tf_regulatory_network <- function(
     seurat_obj,
     tf_targets_df,
     group_var = "type",
-    cond_1 = "RT_PD1",
-    cond_2 = "RT_Bi_PD1",
+    cond_1 = "RT-PD1",
+    cond_2 = "RT-Bi-PD1",
     assay = "RNA",
     slot = "data",
     outdir = "TF_network_results"
@@ -15,16 +15,19 @@ plot_tf_regulatory_network <- function(
     library(igraph)
     library(ggraph)
     library(ggplot2)
+    library(dplyr)
   })
 
   ## ----------------------------
   ## 0. Checks
   ## ----------------------------
-  stopifnot(tf_name %in% unique(gsub("\\(\\+\\)", "", tf_targets_df$Regulon)))
   stopifnot(inherits(seurat_obj, "Seurat"))
 
-  dir.create(outdir, showWarnings = FALSE, recursive = TRUE)
+  if (!any(grepl(tf_name, tf_targets_df$Regulon))) {
+    stop("TF not found in tf_targets_df: ", tf_name)
+  }
 
+  dir.create(outdir, showWarnings = FALSE, recursive = TRUE)
   DefaultAssay(seurat_obj) <- assay
 
   ## ----------------------------
@@ -36,8 +39,11 @@ plot_tf_regulatory_network <- function(
 
   genes_use <- intersect(tf_targets$Gene, rownames(seurat_obj[[assay]]))
 
+  ## ---- FIX 1: remove TF self-regulation ----
+  genes_use <- setdiff(genes_use, tf_name)
+
   if (length(genes_use) == 0) {
-    stop("No TF target genes found in Seurat object.")
+    stop("No valid TF target genes found in Seurat object after filtering.")
   }
 
   ## ----------------------------
@@ -52,7 +58,10 @@ plot_tf_regulatory_network <- function(
   )[[assay]]
 
   if (!all(c(cond_1, cond_2) %in% colnames(avg_exp))) {
-    stop("Conditions not found in AverageExpression output.")
+    stop(
+      "Conditions not found. Available conditions: ",
+      paste(colnames(avg_exp), collapse = ", ")
+    )
   }
 
   ## ----------------------------
@@ -64,10 +73,11 @@ plot_tf_regulatory_network <- function(
   )
 
   node_df <- data.frame(
-    gene   = names(log2fc),
+    gene   = rownames(avg_exp),
     log2FC = as.numeric(log2fc),
     stringsAsFactors = FALSE
-  )
+  ) %>%
+    dplyr::distinct(gene, .keep_all = TRUE)
 
   ## Save CSV
   csv_file <- file.path(
@@ -81,26 +91,32 @@ plot_tf_regulatory_network <- function(
       ".csv"
     )
   )
-
   write.csv(node_df, csv_file, row.names = FALSE)
 
   ## ----------------------------
-  ## 4. Build network
+  ## 4. Build network (CRITICAL FIX)
   ## ----------------------------
-  node_df2 <- rbind(
-    data.frame(gene = tf_name, log2FC = NA_real_),
-    node_df
+
+  ## ---- FIX 2: rebuild vertex table cleanly for igraph ----
+  vertex_df <- data.frame(
+    name   = c(tf_name, node_df$gene),
+    log2FC = c(NA_real_, node_df$log2FC),
+    stringsAsFactors = FALSE,
+    row.names = NULL
   )
 
-  edges <- data.frame(
+  ## ensure uniqueness (paranoia-safe)
+  vertex_df <- vertex_df[!duplicated(vertex_df$name), ]
+
+  edge_df <- data.frame(
     from = tf_name,
-    to   = node_df$gene,
+    to   = vertex_df$name[vertex_df$name != tf_name],
     stringsAsFactors = FALSE
   )
 
   g <- graph_from_data_frame(
-    d = edges,
-    vertices = node_df2,
+    d = edge_df,
+    vertices = vertex_df,
     directed = TRUE
   )
 

@@ -1,0 +1,472 @@
+---
+title: "CNV_mice"
+output: html_notebook
+---
+# Tutorial ======
+
+Official: https://github.com/broadinstitute/infercnv/wiki
+
+1. https://blog.csdn.net/zfyyzhys/article/details/146767966
+
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+```
+
+```{r}
+# 定义数据文件夹路径
+# Set directory ====
+setwd("~")
+current_directory <- getwd()
+print(current_directory)
+setwd("Sce_Project/GJ24541/V3_Analysis/02_CNV/")
+current_directory <- getwd()
+print(current_directory)
+```
+
+
+
+
+
+# Load the seurat object 
+
+```{r}
+# Read the Seurat object
+sce.final <- readRDS("/mnt/home/lixuehan/Sce_Project/GJ24541/V3_Analysis/01_Preprocess/07_Final_Visualizations/sce_final.rds")
+sce <- sce.final
+
+table(Idents(sce))
+# 0     1     2     3     4     5     6     7     8     9    10    11    12    13    14
+# 29396 19941 17416 15624  9198  6442  4282  4043   866  2892  1033   198   301    77   223
+
+sce_alltypes <- sce
+dim(sce_alltypes)
+# [1] 31588 111932
+
+set.seed(123)
+# Using default parameters (7000 cells, min cluster size = 300)
+sce_CNV <- subset_seurat_proportional(sce_alltypes,
+                                      target_cells = 7000,
+                                      min_cluster_size = 300)
+
+# 0    1    2    3    4    5    6    7    8    9   10   12
+# 1198  910  833  777  581  497  431  424  327  389  332  301
+
+
+sce <- sce_CNV
+```
+
+# Analysis with inferCNV
+# ... 1.加载对象和R包
+
+```{r}
+library(infercnv)
+
+# remove.packages("infercnv")
+# devtools::install_local("../infercnv_1.24.0.tar.gz")
+# devtools::install_local("../")
+library(Seurat)
+library(gplots)
+library(ggplot2)
+```
+
+# ...2.文件制作
+
+```{r}
+# 文件制作1：表达量矩阵
+# 除了用GetAssayData函数其实也可以直接sce@assays$RNA@count即可
+
+# Keep only the 'counts.1' layer
+
+dat <- GetAssayData(sce,layer = 'counts',assay = 'RNA')
+dat[1:4,1:4]
+```
+
+
+```{r}
+# 文件制作2：样本的描述 需要用样本描述那一栏在这里叫“CNV_celltype”
+groupinfo <- data.frame(v1 = colnames(dat),v2 = sce$seurat_clusters)
+
+unique(groupinfo$v2)
+# [1] 5  18 6  0  9  15 11 1  2  7  10 20 13 14 4  19 17 3  16 8  12
+# Levels: 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20
+```
+
+
+```{r}
+# 文件制作3：基因在染色体中的坐标
+
+# Install the annoprobe
+# devtools::install_local("AnnoProbe_0.1.7.tar.gz")
+
+
+library(AnnoProbe)
+#annoGene 函数返回一个数据框，包含输入基因的详细注释信息。
+#注释信息可能包括基因名称、染色体位置、基因描述等。
+geneInfor <- annoGene(rownames(dat), "SYMBOL", "mouse") #物种需要小心哦
+# 使用逻辑条件来移除包含 chrM, chrX, 和 chrY 的行
+geneInfor <- geneInfor[!geneInfor$chr %in% c("chrM", "chrX", "chrY"), ]
+#提取chr后后面的数字并转化为num，从而按这个num排序
+#sub函数用于把chr替换为空
+geneInfor$chr_num <- as.numeric(sub("chr", "", geneInfor$chr))
+colnames(geneInfor)
+
+#with函数的作用是简化写法，可问gpt
+geneInfor <- geneInfor[with(geneInfor,order(chr_num,start)),c(1,4:6)]
+geneInfor <- geneInfor[!duplicated(geneInfor[,1]),]
+
+length(unique(geneInfor[,1]))
+head(geneInfor)
+# SYMBOL  chr   start     end
+# 3     Xkr4 chr1 3205901 3671498
+# 8   Gm1992 chr1 3466587 3513553
+# 16 Gm37381 chr1 3905739 3986215
+# 17     Rp1 chr1 3999557 4409241
+# 20   Sox17 chr1 4490931 4497354
+# 27  Gm6085 chr1 4687934 4689403
+```
+
+# ...3.排序一下=====
+```{r}
+
+
+#保留行名在geneInfor第一列中存在的行。
+dat <- dat[rownames(dat) %in% geneInfor[,1],]
+#match(x, table)：match函数返回x中每个元素在table中的位置索引。
+#获得位置后对dat进行重新排序使其跟geneInfor中的顺序一致
+dat <- dat[match(geneInfor[,1],rownames(dat)),]
+dim(dat)
+head(groupinfo)
+dat[1:4,1:4]
+table(groupinfo$v2)
+dim(groupinfo)
+```
+
+# ...4.保存/输出文件=====
+```{r}
+
+
+# 保存矩阵文件
+#expFile:是一个变量，存储写入的文件的文件名或路径。在这里文件名是expFile.txt。
+expFile <- 'expFile.txt' #定义输出文件名
+colnames(dat) <- gsub("-", "_", colnames(dat))
+write.table(dat, file = expFile, sep = '\t', quote = F)
+# 保存细胞注释文件
+groupFiles <- 'groupFiles.txt'
+groupinfo$v1 <- gsub("-", "_", groupinfo$v1)
+write.table(groupinfo,file = groupFiles, sep = '\t',
+            quote = F, col.names = F, row.names = F)
+# 保存基因排序文件
+head(geneInfor)
+geneFile <- 'geneFile.txt'
+write.table(geneInfor, file = geneFile, sep = '\t',
+            quote = F, col.names = F, row.names = F)
+```
+
+# ...5.正式跑inferCNV=====
+```{r}
+# 创建infercnv_obj对象：
+#
+# ref_group_names选择已知的非肿瘤细胞即可，我们这里选择了fibroblasts细胞；
+#
+# 如果没有参考细胞，可以将 ref_group_names 设置为 NULL，在这种情况下，将使用所有细胞的平均信号来定义基线。
+#
+# 正式运行infercnv::run：
+#
+# cutoff截断值：截断值决定了决定了哪些基因将被纳入inferCNV分析，低于该阈值的基因（即细胞间平均表达计数不足的基因）将被排除。针对全长转录本测序技术（如基于细胞板实验的smart-seq平台），通常采用阈值1以适配其高检测灵敏度；而对于10x Genomics（及其他基于3’端测序的液滴检测技术，其基因计数矩阵数据稀疏性较高），经验表明阈值0.1普遍适用。
+#
+# out_dir：指定输出目录的名称。
+#
+# cluster_by_groups：参数设置为根据细胞注释文件中定义的患者类型对肿瘤细胞进行独立分群分析。
+#
+# denoise：需要设定为True。同时还可以增加使用noise_filter参数设定具体噪音阈值（比如0.1）；或者增加使用sd_amplifier设定具体噪音阈值的标准差（比如1.5）；或者在固定sd_amplifier值的前提下，增加参数noise_logistic=T通过sigmoidal函数调整去噪强度。（但其实这些都是花里胡哨的，大部分使用者的目的只要能有判断CNV是否存在差别即可）
+#
+# 第一列色柱根据分析时cluster_by_groups参数设置的不同(True/False)会对结果产生差异，可以自行调试
+
+#创建对象，请注意文件需要一一对应哦！
+#ref_group_names 这里的细胞是对照 （本次为成纤维细胞），然后跟其他的细胞比较
+infercnv_obj <- CreateInfercnvObject(raw_counts_matrix = "expFile.txt",
+                                     annotations_file = "groupFiles.txt",
+                                     delim = "\t",
+                                     gene_order_file = "geneFile.txt",
+                                     ref_group_names = c("7") #这里用Tcells做参照
+)
+
+infercnv_obj <- infercnv::run(infercnv_obj,
+                              out_dir = "infercnv_output", # create a new directory
+                              # 是否根据细胞注释文件的分组
+                              # 对肿瘤细胞进行分组
+                              # 影响read.dendrogram, 如果有多个细胞类型，且设置为TRUE，
+                              # 后续的read.dendrogram无法执行
+                              cluster_by_groups =  T, #是否根据细胞类型(由细胞注释文件中定推荐是)
+                              hclust_method = "ward.D2",# ward.D2 方法进行层次聚类
+                              analysis_mode = "subclusters", # 默认是samples，推荐是subclusters
+                              denoise = TRUE, # 去噪音
+                              HMM = F,  ##特别耗时间,是否要去背景噪音
+                              plot_steps = F, #不在每个步骤后生成图形。
+                              leiden_resolution = "auto", #可以手动调参数
+                              num_threads = 30, # 30线程工作，加快速度，一般电脑不建议哈
+                              write_expr_matrix = T,
+                              output_format = "pdf"
+)
+
+# ...进行中值滤波
+# 中值滤波是一种非线性数字滤波技术，用于去除信号或图像中的噪声，同时保留边缘。其工作原理为：
+# 将一个窗口（内核）在数据上滑动
+# 用窗口内相邻值的中位数替换每个值
+# 比线性滤波器更好地保留锐利边缘
+infercnv_obj_medianfiltered = infercnv::apply_median_filtering(infercnv_obj)
+
+infercnv::plot_cnv(infercnv_obj_medianfiltered,
+                   out_dir=".",
+                   output_filename='infercnv.median_filtered',
+                   x.range="auto",
+                   x.center=1,
+                   title = "infercnv",
+                   color_safe_pal = FALSE)
+```
+
+# ...6、读取数据加载R包 =====
+```{r}
+options(stringsAsFactiors = F)
+
+# Install phylogram
+#devtools::install_local("../phylogram_2.1.0.tar.gz")
+
+
+require(phylogram)
+library(gridExtra)
+library(grid)
+require(dendextend)
+require(ggthemes)
+library(tidyverse)
+library(Seurat)
+library(infercnv)
+library(miscTools)
+# Install miscTools
+# devtools::install_local("../miscTools_0.6-28.tar.gz")
+```
+
+# ...7、把inferCNV中的run.final.infercnv_obje文件读取进来=====
+
+```{r}
+dim(sce)
+# [1] 31588  6000
+
+set.seed(123)  # for reproducibility
+cells_subset <- sample(colnames(sce), 1000)
+sce <- subset(sce, cells = cells_subset)
+
+table(sce$orig.ident)
+
+table(sce$seurat_clusters)
+
+dim(sce)
+#31588  1000
+
+
+
+# 提取infercnv_obj
+infer_CNV_obj<-readRDS("/mnt/home/lixuehan/Sce_Project/GJ24541/V3_Analysis/02_CNV/infercnv_output/run.final.infercnv_obj")
+
+
+
+expr <- infer_CNV_obj@expr.data
+expr[1:4,1:4]
+data_cnv <- as.data.frame(expr)
+dim(expr)
+colnames(data_cnv)
+rownames(data_cnv)
+#view(data_cnv)
+```
+
+# ...8、计算CNV并绘图=====
+```{r}
+# Load the package
+library(matrixStats)
+#要根据参数修改哦，这里的对照组是7， Tcells
+
+if(T){
+  tmp1 = expr[,infer_CNV_obj@reference_grouped_cell_indices$"7"]
+  tmp = tmp1
+  # tmp2 = expr[,infer_CNV_obj@reference_grouped_cell_indices$]
+  # tmp= cbind(tmp1,tmp2)
+  down=median(rowMedians(tmp)) - 2 * median( apply(tmp, 1, sd))  # FIXED: rowMedians
+  up=median(rowMedians(tmp)) + 2 * median( apply(tmp, 1, sd))    # FIXED: rowMedians
+  oneCopy=up-down
+  oneCopy
+  a1= down- 2*oneCopy
+  a2= down- 1*oneCopy
+  down;up
+  a3= up +  1*oneCopy
+  a4= up + 2*oneCopy
+
+  cnv_score_table<-infer_CNV_obj@expr.data
+  cnv_score_table[1:4,1:4]
+  cnv_score_mat <- as.matrix(cnv_score_table)
+
+  # Scoring
+  cnv_score_table[cnv_score_mat > 0 & cnv_score_mat < a2] <- "A" #complete loss. 2pts
+  cnv_score_table[cnv_score_mat >= a2 & cnv_score_mat < down] <- "B" #loss of one copy. 1pts
+  cnv_score_table[cnv_score_mat >= down & cnv_score_mat <  up ] <- "C" #Neutral. 0pts
+  cnv_score_table[cnv_score_mat >= up  & cnv_score_mat <= a3] <- "D" #addition of one copy. 1pts
+  cnv_score_table[cnv_score_mat > a3  & cnv_score_mat <= a4 ] <- "E" #addition of two copies. 2pts
+  cnv_score_table[cnv_score_mat > a4] <- "F" #addition of more than two copies. 2pts
+
+  # Check
+  table(cnv_score_table[,1])
+  # Replace with score
+  cnv_score_table_pts <- cnv_score_mat
+  rm(cnv_score_mat)
+  #
+  cnv_score_table_pts[cnv_score_table == "A"] <- 2
+  cnv_score_table_pts[cnv_score_table == "B"] <- 1
+  cnv_score_table_pts[cnv_score_table == "C"] <- 0
+  cnv_score_table_pts[cnv_score_table == "D"] <- 1
+  cnv_score_table_pts[cnv_score_table == "E"] <- 2
+  cnv_score_table_pts[cnv_score_table == "F"] <- 2
+
+  cnv_score_table_pts[1:4,1:4]
+  str(as.data.frame(cnv_score_table_pts[1:4,1:4]))
+  cell_scores_CNV <- as.data.frame(colSums(cnv_score_table_pts))
+
+  colnames(cell_scores_CNV) <- "cnv_score"
+}
+
+cell_scores_CNV
+```
+
+#可视化=====
+
+# 1. add another column to meta to store CNV score =====
+
+```{r}
+meta <- sce@meta.data
+head(meta)
+
+head(cell_scores_CNV)
+score=cell_scores_CNV
+head(score)
+meta$totalCNV = score[match(colnames(sce),
+                            rownames(score)),1]
+
+head(meta)
+table(meta$seurat_clusters)
+
+
+# # Subset the meta data frame to remove clusters 19 and 20
+# meta <- meta[!meta$seurat_clusters %in% c("19", "20"), ]
+#
+# # Verify the removal
+# table(meta$seurat_clusters)
+```
+
+# Plot total CNV======
+```{r}
+p <- ggplot(meta, aes(x=seurat_clusters,
+                      y=totalCNV,
+                      fill=seurat_clusters)) +
+  theme_classic()+
+  geom_boxplot();print(p)
+ggsave("totalCNV.pdf",plot = p, width = 9,height = 7,dpi = 300)
+
+p
+
+
+table(sce$seurat_clusters)
+```
+
+# CNV define tumor=======
+
+# ...median=====
+
+```{r}
+# Calculate median CNV per cluster
+cnv_summary <- meta %>%
+  group_by(seurat_clusters) %>%
+  summarise(median_cnv = median(totalCNV, na.rm = TRUE))
+
+# Set threshold using median + SD
+median_cnv <- median(cnv_summary$median_cnv)
+sd_cnv <- sd(cnv_summary$median_cnv)
+
+# Threshold: median + SD
+cnv_threshold <- median_cnv + sd_cnv
+
+# Identify tumor clusters
+tumor_clusters <- cnv_summary %>%
+  filter(median_cnv > cnv_threshold) %>%
+  pull(seurat_clusters)
+
+non_tumor_clusters <- cnv_summary %>%
+  filter(median_cnv <= cnv_threshold) %>%
+  pull(seurat_clusters)
+
+print(paste("Overall median CNV:", round(median_cnv, 3)))
+print(paste("Standard deviation:", round(sd_cnv, 3)))
+print(paste("Tumor threshold (median + SD):", round(cnv_threshold, 3)))
+print(paste("Tumor clusters:", paste(tumor_clusters, collapse = ", ")))
+print(paste("Non-tumor clusters:", paste(non_tumor_clusters, collapse = ", ")))
+
+# Add CNV summary to plot
+p <- ggplot(meta, aes(x=seurat_clusters, y=totalCNV, fill=seurat_clusters)) +
+  theme_classic() +
+  geom_boxplot() +
+  geom_hline(yintercept = cnv_threshold, linetype = "dashed", color = "red", size = 1) +
+  labs(title = paste("CNV by Cluster - Red line: tumor threshold (median + SD =",
+                     round(cnv_threshold, 2), ")"),
+       x = "Seurat Clusters",
+       y = "Total CNV") +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+print(p)
+```
+
+# Using Kmeans with cluster as 2 ========
+```{r}
+#----------------------------------------------------------#
+
+#----------------------------------------------------------#
+
+# Calculate mean CNV per cluster
+cnv_summary <- meta %>%
+  group_by(seurat_clusters) %>%
+  summarise(mean_cnv = mean(totalCNV, na.rm = TRUE))
+
+# Apply k-means clustering (k=2)
+set.seed(123) # for reproducibility
+kmeans_result <- kmeans(cnv_summary$mean_cnv, centers = 2)
+
+# Identify which cluster has higher CNV (tumor)
+tumor_group <- which.max(kmeans_result$centers)
+tumor_clusters <- cnv_summary$seurat_clusters[kmeans_result$cluster == tumor_group]
+non_tumor_clusters <- cnv_summary$seurat_clusters[kmeans_result$cluster != tumor_group]
+
+print(paste("Tumor clusters (K-means):", paste(tumor_clusters, collapse = ", ")))
+print(paste("Non-tumor clusters:", paste(non_tumor_clusters, collapse = ", ")))
+
+
+# Calculate the decision boundary (midpoint between cluster centers)
+centers <- sort(kmeans_result$centers)
+decision_boundary <- mean(centers)
+
+# Create the plot with decision boundary line
+p <- ggplot(meta, aes(x = seurat_clusters, y = totalCNV, fill = seurat_clusters)) +
+  theme_classic() +
+  geom_boxplot() +
+  geom_hline(yintercept = decision_boundary, linetype = "dashed", color = "red", size = 1) +
+  labs(title = paste("CNV by Cluster - K-means Classification\nDecision boundary at CNV =", round(decision_boundary, 3)),
+       x = "Seurat Clusters",
+       y = "Total CNV") +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+  annotate("text", x = Inf, y = Inf,
+           label = paste("Tumor clusters:", paste(tumor_clusters, collapse = ", ")),
+           hjust = 1.1, vjust = 1.1, color = "red", size = 4)
+
+print(p)
+
+
+ggsave("CNV_Cluster_Plot.pdf", plot = p, width = 10, height = 8, device = "pdf")
+
+print("Plot saved as 'CNV_Cluster_Plot.pdf'")
+
+```

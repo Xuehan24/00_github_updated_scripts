@@ -1,0 +1,335 @@
+---
+title: "Learning_scRepertoire_tutorial"
+author: "Xuehan Li"
+date: "2026-01-28"
+output: html_document
+---
+NOTE:
+1. To always put the label of group at the front like `NR_CHY`
+since this could be modified but if not the function have order by label it is not able to modify 
+2. 
+
+
+```{r}
+BiocManager::install("scRepertoire")
+suppressMessages(library(scRepertoire))
+#Error: package or namespace load failed for ‘scRepertoire’ in loadNamespace(i, c(lib.loc, .libPaths()), versionCheck = vI[[i]]):
+#  不存在叫‘gsl’这个名字的程辑包
+#install.packages("gsl")
+suppressMessages(library(Seurat))
+library(ggsci)
+```
+
+```{r}
+packageVersion("scRepertoire")
+
+```
+```{r}
+remove.packages("scRepertoire")
+
+```
+```{r}
+install.packages("remotes")
+
+remotes::install_github("BorchLab/scRepertoire", force = TRUE)
+
+```
+
+```{r}
+library(scRepertoire)
+packageVersion("scRepertoire")
+
+```
+```{r}
+ls("package:scRepertoire")[1:30]
+
+```
+
+
+# Read Tissue TCR contig CSV files
+```{r}
+# Tissue TCR contig files (your dataset)
+S1 <- read.csv("/mnt/home/lixuehan/Sce_Project/GJ24141_wang/00_arranged_raw_data/TCR/Tissue/NR/CHY_tcr/outs/filtered_contig_annotations.csv")
+
+S2 <- read.csv("/mnt/home/lixuehan/Sce_Project/GJ24141_wang/00_arranged_raw_data/TCR/Tissue/NR/ZGS_tcr/outs/filtered_contig_annotations.csv")
+
+S3 <- read.csv("/mnt/home/lixuehan/Sce_Project/GJ24141_wang/00_arranged_raw_data/TCR/Tissue/R/ZDZ_tcr/outs/filtered_contig_annotations.csv")
+
+S4 <- read.csv("/mnt/home/lixuehan/Sce_Project/GJ24141_wang/00_arranged_raw_data/TCR/Tissue/R/LSF_tcr/outs/filtered_contig_annotations.csv")
+
+S5 <- read.csv("/mnt/home/lixuehan/Sce_Project/GJ24141_wang/00_arranged_raw_data/TCR/Tissue/R/BBH_tcr/outs/filtered_contig_annotations.csv")
+
+S6 <- read.csv("/mnt/home/lixuehan/Sce_Project/GJ24141_wang/00_arranged_raw_data/TCR/Tissue/R/XAC_tcr/outs/filtered_contig_annotations.csv")
+
+S7 <- read.csv("/mnt/home/lixuehan/Sce_Project/GJ24141_wang/00_arranged_raw_data/TCR/Tissue/R/DSM_tcr/outs/filtered_contig_annotations.csv")
+
+```
+
+```{r}
+dim(S1)
+table(S1$chain)
+
+```
+# Build contig_list
+
+```{r}
+contig_list <- list(S1, S2, S3, S4, S5, S6, S7)
+
+```
+
+```{r}
+combined <- lapply(combined, function(df) {
+  df[df$TCR1 %in% c("TRA","TRB") | df$TCR2 %in% c("TRA","TRB"), ]
+})
+
+
+```
+
+```{r}
+combined <- combineTCR(
+  contig_list,
+  samples = c(
+    "NR_CHY",
+    "NR_ZGS",
+    "R_ZDZ",
+    "R_LSF",
+    "R_BBH",
+    "R_XAC",
+    "R_DSM"
+  )
+)
+
+```
+
+# Make clonal expansion categories manually (NR first)
+
+```{r}
+library(patchwork)
+
+
+# Relative (scaled)
+p1 <- clonalQuant(
+  combined,
+  cloneCall = "gene+nt",
+  scale = TRUE
+) +
+  labs(
+    title = "Relative TCR clonotype composition",
+    subtitle = "Proportion of detected clonotypes per sample"
+  ) +
+  theme(
+    axis.text.x = element_text(angle = 30, hjust = 1),
+    plot.title = element_text(face = "bold", size = 12),
+    plot.subtitle = element_text(size = 10)
+  )
+
+# Absolute (raw counts)
+p2 <- clonalQuant(
+  combined,
+  cloneCall = "gene+nt",
+  scale = FALSE
+) +
+  labs(
+    title = "Absolute TCR clonotype abundance",
+    subtitle = "Total number of detected clonotypes per sample"
+  ) +
+  theme(
+    axis.text.x = element_text(angle = 30, hjust = 1),
+    plot.title = element_text(face = "bold", size = 12),
+    plot.subtitle = element_text(size = 10)
+  )
+
+# Combined view
+p_combined <- p1 + p2
+
+p_combined
+
+
+
+
+```
+
+```{r}
+ggsave(
+  "/mnt/home/lixuehan/Sce_Project/GJ24141_wang/TCR_analysis_result/Step1_Tissue_TCR_clonalQuant_QC_plain.pdf",
+  plot = p_combined,
+  width = 11,
+  height = 6
+)
+
+```
+
+```{r}
+p_home <- clonalHomeostasis(
+  combined,
+  cloneCall = "aa"
+) +
+  labs(
+    title = "Tissue TCR clonal expansion landscape",
+    subtitle = "Distribution of singleton and expanded clonotypes across samples"
+  ) +
+  theme(
+    axis.text.x = element_text(angle = 30, hjust = 1),
+    plot.title = element_text(face = "bold", size = 12),
+    plot.subtitle = element_text(size = 10)
+  )
+
+p_home
+
+```
+
+```{r}
+ggsave(
+  "/mnt/home/lixuehan/Sce_Project/GJ24141_wang/TCR_analysis_result/Step2_Tissue_TCR_clonalHomeostasis_plain.pdf",
+  plot = p_home,
+  width = 8,
+  height = 6
+)
+
+```
+
+
+# Step 3 — Clonal Proportion (Top clone dominance)
+dominance of top clones
+are a few clones taking over
+
+
+`polyclonal expansion`
+
+Meaning:
+many different T cell clones respond
+not just one clone taking over
+This is often a good sign in cancer immunotherapy.
+
+```{r}
+p_prop <- clonalProportion(
+  combined,
+  cloneCall = "aa"
+) +
+  labs(
+    title = "Tissue TCR clonal proportion",
+    subtitle = "Contribution of top expanded clonotypes per sample"
+  ) +
+  theme(
+    axis.text.x = element_text(angle = 30, hjust = 1),
+    plot.title = element_text(face = "bold", size = 12),
+    plot.subtitle = element_text(size = 10)
+  )
+
+p_prop
+
+```
+```{r}
+ggsave(
+  "/mnt/home/lixuehan/Sce_Project/GJ24141_wang/TCR_analysis_result/Step3_Tissue_TCR_clonalProportion_plain.pdf",
+  plot = p_prop,
+  width = 8,
+  height = 6
+)
+
+```
+
+# Step 4 — Shannon Diversity (Plain)
+
+```{r}
+p_div <- clonalDiversity(
+  combined,
+  cloneCall = "aa"
+) +
+  labs(
+    title = "Tissue TCR Shannon diversity",
+    subtitle = "Repertoire diversity across individual samples"
+  ) +
+  theme(
+    axis.text.x = element_text(angle = 30, hjust = 1),
+    plot.title = element_text(face = "bold", size = 12),
+    plot.subtitle = element_text(size = 10)
+  )
+
+p_div
+
+```
+
+```{r}
+ggsave(
+  "/mnt/home/lixuehan/Sce_Project/GJ24141_wang/TCR_analysis_result/Step4_Tissue_TCR_ShannonDiversity_plain.pdf",
+  plot = p_div,
+  width = 7,
+  height = 6
+)
+
+```
+
+# Step 5 — Clonal Overlap (shared clonotypes)
+
+Do different samples share the same expanded TCR clones?
+
+## ！！！ Better to check this between tissue types for the same patient so then could answer one scientific question: 
+Is the same clone of T cells are circulating from blood to tissue 
+
+```{r}
+p_overlap <- clonalOverlap(
+  combined,
+  cloneCall = "aa"
+) +
+  labs(
+    title = "Tissue TCR clonal overlap (baseline)",
+    subtitle = "Shared clonotypes across tumor tissue samples"
+  ) +
+  theme(
+    plot.title = element_text(face = "bold", size = 12),
+    plot.subtitle = element_text(size = 10)
+  )
+
+p_overlap
+
+```
+
+```{r}
+ggsave(
+  "/mnt/home/lixuehan/Sce_Project/GJ24141_wang/TCR_analysis_result/Step5_Tissue_TCR_clonalOverlap_plain.pdf",
+  plot = p_overlap,
+  width = 7,
+  height = 6
+)
+
+```
+
+# Step 6 — Clonal Abundance
+
+This tells you:
+
+how many clonotypes are rare vs expanded
+
+whether responders show more expanded clones
+
+```{r}
+p_abund <- clonalAbundance(
+  combined,
+  cloneCall = "aa"
+) +
+  labs(
+    title = "Tissue TCR clonal abundance",
+    subtitle = "Distribution of expanded clonotypes across samples"
+  ) +
+  theme(
+    axis.text.x = element_text(angle = 30, hjust = 1),
+    plot.title = element_text(face = "bold", size = 12),
+    plot.subtitle = element_text(size = 10)
+  )
+
+p_abund
+
+
+```
+
+```{r}
+ggsave(
+  "/mnt/home/lixuehan/Sce_Project/GJ24141_wang/TCR_analysis_result/Step6_Tissue_TCR_clonalAbundance_plain.pdf",
+  plot = p_abund,
+  width = 8,
+  height = 6
+)
+
+```
+

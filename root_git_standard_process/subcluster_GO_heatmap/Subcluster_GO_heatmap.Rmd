@@ -1,0 +1,234 @@
+---
+title: "Subcluster_GO_heatamp"
+author: "Xuehan Li"
+date: "2026-02-11"
+output: html_document
+---
+
+#Plot  Annotation for each cluster
+# 教程
+# https://github.com/junjunlab/ClusterGVis?tab=readme-ov-file
+# https://mp.weixin.qq.com/s?__biz=MzkyMTI1MTYxNA==&mid=2247508319&idx=1&sn=6fe9cc5ea16468de8f8b15f00cdf8d22&chksm=c1849b2ef6f31238be4e1e414179470ea3084a9f7c62a9e334bbedc4f3605ffe8d924cba50e6&token=1432898004&lang=zh_CN#rd
+
+
+
+# Load the basic libararies 
+
+```{r}
+library(pacman)
+pacman::p_load(Seurat, dplyr, ggplot2, magrittr, gtools, stringr, Matrix, tidyverse,
+               patchwork, data.table, RColorBrewer, ggpubr, ggsci, SCP, SingleR,
+               pheatmap, multtest, metap)
+
+```
+
+
+# Load the other libararies
+
+```{r}
+library(ClusterGVis)
+library(ComplexHeatmap)
+
+library(cols4all)
+library(clusterProfiler)
+
+
+library(org.Hs.eg.db)  # human
+library(org.Mm.eg.db)  # mice 
+```
+
+# Load the seurat object 
+
+```{r}
+sce.Tcells <- readRDS("/mnt/home/lixuehan/Sce_Project/GJ24141/03_Tcell/sce_Tcells_res04_clusters_final_annotated.rds")
+```
+
+# check with the clusters
+
+```{r}
+
+celltype <- "Tcells_subcluster"
+
+```
+
+
+```{r}
+table(sce.Tcells$cell_type)
+```
+
+```{r}
+sce <- sce.Tcells
+```
+
+
+# Preset the hyperparameters
+```{r}
+celltype <- "Tcells_subcluster"
+n_cluster <- length(unique(sce$cell_type))
+topn_go <- 5
+
+```
+
+```{r}
+sce.markers.all <- Seurat::FindAllMarkers(sce,
+                                           only.pos = TRUE,
+                                           min.pct = 0.25,
+                                           logfc.threshold = 0.25)
+# get top 10 genes
+sce.markers <- sce.markers.all %>%
+  dplyr::group_by(cluster) %>%
+  dplyr::top_n(n = 20, wt = avg_log2FC)
+
+# check
+head(sce.markers)
+```
+
+# prepare data from seurat object
+```{r}
+st.data <- prepareDataFromscRNA(object = sce,
+                                diffData = sce.markers.all,
+                                showAverage = TRUE)
+
+# check
+str(st.data)
+```
+
+# enrich for clusters
+
+human hsa
+mice  mmu
+```{r}
+enrich <- enrichCluster(object = st.data,
+                        OrgDb = org.Hs.eg.db,
+                        type = "BP",
+                        organism = "hsa",
+                        pvalueCutoff = 0.5,
+                        topn = 5,
+                        seed = 5201314)
+
+# check
+head(enrich)
+```
+
+
+# Save the enrich data into CSV file
+
+```{r}
+write.csv(enrich, file = "enrichment_results.csv", row.names = FALSE)
+```
+
+# add gene name
+
+```{r}
+markGenes = unique(sce.markers$gene)[sample(1:length(unique(sce.markers$gene)),40,
+                                             replace = F)]
+markGenes
+```
+
+
+```{r}
+unique(sce$cell_type)
+```
+
+# line plot
+
+```{r}
+visCluster(object = st.data,
+           plot.type = "line")
+```
+
+# heatmap plot
+
+```{r}
+
+pdf(paste0(celltype, "_heatmap.pdf"),
+    height = 10,
+    width = 6,
+    onefile = FALSE)
+
+visCluster(
+  object = st.data,
+  plot.type = "heatmap",
+  column_names_rot = 45,
+  markGenes = markGenes,
+  cluster.order = 1:6
+)
+
+dev.off()
+
+
+```
+
+# Plot the GO
+
+```{r}
+colnames(enrich)
+```
+
+
+```{r}
+head(enrich)
+
+```
+
+# Plot with manual color 
+
+```{r}
+
+############################################################
+## GO Plot Using Custom my36colors
+############################################################
+
+# Your custom color list
+my36colors <- c(
+  '#712820','#1f78b4','#53A85F','#4D3A5F',
+  '#fb9a99','#ff7f00','#AB3282','#23452F','#b15928'
+)
+
+safe_name <- gsub(" ", "_", celltype)
+
+# ---- Get cluster IDs from st.data (true alignment reference) ----
+cluster_ids <- unique(st.data$wide.res$cluster)
+
+# Ensure cluster IDs are character for matching
+cluster_ids <- as.character(cluster_ids)
+
+# ---- Extract enrichment cluster labels ----
+cluster_vector <- enrich$group
+
+# If enrich$group looks like "cluster 1 (320)",
+# extract numeric cluster ID
+cluster_numeric <- gsub("[^0-9]", "", cluster_vector)
+
+# ---- Assign one color per cluster ----
+cluster_colors <- rep(my36colors, length.out = length(cluster_ids))
+cluster_colors_named <- setNames(cluster_colors, cluster_ids)
+
+# ---- Expand color per GO row ----
+cluster_colors_rep <- cluster_colors_named[cluster_numeric]
+
+# ---- Plot ----
+pdf(paste0(safe_name, "_GO_bar.pdf"),
+    height = 10,
+    width = 14,
+    onefile = FALSE)
+
+visCluster(
+  object = st.data,
+  plot.type = "both",
+  column_names_rot = 45,
+  show_row_dend = FALSE,
+  markGenes = markGenes,
+  markGenes.side = "left",
+  annoTerm.data = enrich,
+  line.side = "left",
+  cluster.order = cluster_ids,
+  go.col = cluster_colors_rep,
+  add.bar = TRUE
+)
+
+dev.off()
+
+
+```
+

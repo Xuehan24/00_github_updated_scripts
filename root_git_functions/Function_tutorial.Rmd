@@ -4,9 +4,24 @@ author: "Xuehan Li"
 date: "2025-12-19"
 output: html_document
 ---
+
+```{r}
+rm(generate_marker_heatmap)
+```
+
+```{r}
+is.function(generate_marker_heatmap)
+```
+```{r}
+source("/mnt/home/lixuehan/00_github_updated_scripts/root_git_functions/test.R")
+
+```
+
+
+
 # Subset seurat object to fewer cell number but also keep the ratio 
 ```{r}
-source("/mnt/home/lixuehan/00git_notebook/root_git_functions/subset_seurat_proportional.R")
+source("/mnt/home/lixuehan/00_github_updated_scripts/root_git_functions/subset_seurat_proportional.R")
 ```
 
 ## Usage
@@ -20,60 +35,179 @@ subset <- subset_seurat_proportional(
   )
 ```
 
+
+
 # PLOT_marker_heatmap 
+Set the marker_genes
 ```{r}
-source("/mnt/home/lixuehan/00git_notebook/root_git_functions/generate_marker_heatmap.R")
-```
+marker_genes <- list(
 
-## Usage
+  # CD4 Naive T cells (developmental start)
+  CD4_Naive_T = c(
+    "CCR7", "IL7R", "TCF7", "LEF1", "LTB"
+  ),
 
-```{r}
-T_subtype_marker_panel_clean <- list(
-  Pan_T = c("CD3D", "CD3E", "TRAC", "TRBC1", "TRBC2"),
-  
-  CD4_lineage = c("CD4", "IL7R", "CCR7", "LTB", "TCF7", "LEF1"),
-  CD8_lineage = c("CD8A", "CD8B", "GZMK", "CTSW"),
-  
-  Treg = c("FOXP3", "IL2RA", "CTLA4", "IKZF2"),
-  
-  Cytotoxic = c("PRF1", "GNLY", "GZMB"),
-  Exhaustion = c("PDCD1", "LAG3", "HAVCR2", "TOX"),
-  
-  MAIT = c("TRAV1-2", "KLRB1", "SLC4A10"),
-  GammaDelta = c("TRDC", "TRGC1", "TRGC2")
-)
-
-
-
-generate_marker_heatmap(
-  marker_genes = T_subtype_marker_panel_clean,
-  seurat_obj   = sce
+  # CD4 Effector Memory T cells
+  CD4_EffectorMemory_T = c(
+    "ANXA1", "KLRB1", "CD40LG", "TNFAIP3"
+  )
 )
 ```
+
+## By cells
+
+```{r}
+source("/mnt/home/lixuehan/00_github_updated_scripts/root_git_functions/generate_marker_heatmap_cellmode.R")
+```
+
+### Usage
+group by cell type
+```{r}
+generate_marker_heatmap_cells(
+  marker_genes = marker_genes,
+  group.by = "cell_type",  # del this line if want to groupby seurat cluster
+  seurat_obj   = sce,
+  file_prefix  = "Tcells_general_markers"
+)
+```
+
+group by seurat cluster
+```{r}
+generate_marker_heatmap_cells(
+  marker_genes = marker_genes,
+  seurat_obj   = sce,
+  file_prefix  = "Tcells_general_markers"
+)
+```
+
+## Average
+### Usage
+```{r}
+source("/mnt/home/lixuehan/00_github_updated_scripts/root_git_functions/generate_marker_heatmap_avgmode.R")
+```
+
+group by cell type
+```{r}
+generate_marker_heatmap_average(
+  marker_genes = marker_genes,
+  group.by = "cell_type",
+  seurat_obj   = sce,
+  file_prefix  = "Tcells_general_markers"
+)
+
+```
+
+group by seurat cluster
+```{r}
+generate_marker_heatmap_average(
+  marker_genes = marker_genes,
+  seurat_obj   = sce,
+  file_prefix  = "Tcells_general_markers"
+)
+
+```
+
+
+
+
+
+
+
 
 # PLOT_VIOLIN gene expression
 ```{r}
-source("/mnt/home/lixuehan/00git_notebook/root_git_functions/gene_expression_violins.R")
+source("/mnt/home/lixuehan/00_github_updated_scripts/root_git_functions/gene_expression_violins.R")
 ```
 
-Note: When genes_per_page = "combined", subcluster_var is Ignored.
+```{r}
+features <- c("CCR7", "IL7R")
+```
 
 ## Usage
+### combined vln plot
+Note: When genes_per_page = "combined", subcluster_var is Ignored.
 ```{r}
 create_gene_expression_violins(
-  seurat_obj     = sce.macro,
+  seurat_obj     = sce,
   gene_list      = features,
   subcluster_var = "cell_type",
   file_tag       = "IFNandIflam",
-  genes_per_page = "combined"
+  genes_per_page = "combined",
+  pdf_width  = 8,
+  pdf_height = 6,
   
 )
 ```
+
+### splited (use when object have many celltype)
+```{r}
+create_gene_expression_violins(
+  seurat_obj     = sce,
+  gene_list      = features,
+  subcluster_var = "cell_type",
+  file_tag       = "IFNandIflam",
+  pdf_width  = 8,
+  pdf_height = 6,
+  
+)
+```
+### splited (do not consider cell type)
+```{r}
+create_gene_expression_violins(
+  seurat_obj     = sce,
+  gene_list      = features,
+  file_tag       = "IFNandIflam",
+  pdf_width  = 8,
+  pdf_height = 6,
+  
+)
+```
+
+### grouped genes 
+
+```{r}
+source("/mnt/home/lixuehan/00_github_updated_scripts/root_git_functions/run_AUCell_violin_analysis.R")
+```
+
+
+```{r}
+VM_genes <- list(
+
+  Endothelial_like = c(
+    "CDH5",
+    "EPHA2",
+    "EGFR",
+    "NRP2"
+  ),
+
+  ECM_proteases = c(
+    "MMP1",
+    "MMP2",
+    "MMP9",
+    "MMP14"
+  )
+)
+```
+
+
+```{r}
+sce <- run_AUCell_violin_analysis(
+  seurat_obj = sce,
+  gene_sets = VM_genes,
+  group_col = "type",
+  celltype_col = "cell_type",
+  compare_groups = c("Tumor", "Adjacent"),
+  species = "human",
+  output_prefix = "VM_AUCell"
+)
+```
+
+
 
 # PLOT_Stacked_VIOLIN_for_markers 
 
 ```{r}
-source("/mnt/home/lixuehan/00git_notebook/root_git_functions/Beauty_Stacked_Violin_with_annotation.R")
+source("/mnt/home/lixuehan/00_github_updated_scripts/root_git_functions/Beauty_Stacked_Violin_with_annotation.R")
 ```
 
 ## Usage
@@ -101,15 +235,18 @@ plot_stacked_violin_with_annotation(
   output_file = "Tcell_stacked_violin.pdf"
 )
 
-
 ```
-# Plot_score_cluster
+
+
+# Plot_CLUSTER_SCORE
 
 ```{r}
-source("/mnt/home/lixuehan/00git_notebook/root_git_functions/score_signatures_AUCell_heatmap.R")
+source("/mnt/home/lixuehan/00_github_updated_scripts/root_git_functions/score_signatures_AUCell_heatmap.R")
 ```
 
-## Usage
+## Usage 
+take in concern if it is mice of human 
+the name should be with only "_" no space 
 ```{r}
 mhc1_mouse_genes <- list(
   MHC_I = c("H2-K1", "H2-D1", "B2m"),
@@ -131,28 +268,40 @@ res <- score_signatures_AUCell_heatmap(
 )
 ```
 
-### Case B: Single cell type only
+### Case B: Single cell type only (boxplot)
 
 ```{r}
 res <- score_signatures_AUCell_heatmap(
-  seurat_obj   = sce.isg15,           # only one macrophage subtype
+  seurat_obj   = sce.CD8_IFN,           # only one macrophage subtype
   gene_sets    = mhc1_mouse_genes,
   cluster_col  = "cell_type",
   treatment_col = "type",
-  species      = "mouse"
+  species      = "human"
 )
 
 ```
 
 
 
-
-# PLOT TcellSI score comparison between treatment 
+# PLOT TcellSI score comparison between treatment (type)
 ```{r}
-source("/mnt/home/lixuehan/00git_notebook/root_git_functions/score_TcellSI.R")
+source("/mnt/home/lixuehan/00_github_updated_scripts/root_git_functions/score_TcellSI.R")
 
 ```
 ## Usage
+
+```{r}
+sce.Tcells <- run_Tcell_AUCell_state_analysis(
+  seurat_obj     = sce.Tcells,
+  group_col      = "type",
+  celltype_col   = "cell_type",
+  compare_groups = NULL,  # add this if have more than two treatments for wilcox comparis
+  species        = "human",
+  output_prefix  = "Tcell_State"
+)
+
+```
+
 ```{r}
 sce.Tcells <- run_Tcell_AUCell_state_analysis(
   seurat_obj   = sce.Tcells,
@@ -162,8 +311,7 @@ sce.Tcells <- run_Tcell_AUCell_state_analysis(
   species = "human"
 )
 ```
-
-# Used in R packages
+# Used in methods
 
 ## Monocle2 
 
@@ -182,7 +330,7 @@ Used in the notebook
 Pyscienic_01_visualize 
 Find the genes which is regulated by certain TF 
 ```{r}
-source("/mnt/home/lixuehan/00git_notebook/root_git_functions/pyscienic_find_tf_regulated_genes.R")
+source("/mnt/home/lixuehan/00_github_updated_scripts/root_git_functions/pyscienic_find_tf_regulated_genes.R")
 ```
 
 

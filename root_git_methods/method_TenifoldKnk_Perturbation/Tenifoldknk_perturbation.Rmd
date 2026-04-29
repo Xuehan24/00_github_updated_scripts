@@ -1,0 +1,286 @@
+---
+title: "perturbation_Tenifoldknk"
+author: "Xuehan Li"
+date: "2026-04-15"
+output: html_document
+---
+
+# Packages Loading 
+
+```{r}
+library(pacman)
+pacman::p_load(Seurat, dplyr, ggplot2, magrittr, gtools, stringr, Matrix, tidyverse,
+               patchwork, data.table, RColorBrewer, ggpubr, ggsci, SCP, SingleR,
+               pheatmap, multtest, metap)
+```
+
+
+```{r}
+library(igraph)
+```
+
+# Install scTenifoldknk
+```{r}
+devtools::install_local("scTenifoldKnk-master.zip")
+
+```
+
+```{r}
+library(scTenifoldKnk)
+```
+
+
+
+
+# Import toy dataset 
+
+```{r}
+scRNA <- readRDS("/mnt/home/lixuehan/New_Idea/GPTlike_response/Imp_seurat_object/sce_tissue_harmony_integrated.rds")
+```
+
+```{r}
+scRNA
+```
+```{r}
+colnames(scRNA@meta.data)
+```
+
+
+```{r}
+table(scRNA$major_cell_type)
+table(scRNA$sub_cell_type)
+```
+
+# choose ONE cell population (start simple)
+
+```{r}
+Idents(scRNA) <- "major_cell_type"
+
+# Subset T/NK cells
+scRNA_T <- subset(scRNA, idents = "T/NK cell")
+
+scRNA_T
+```
+# extract expression matrix
+
+```{r}
+# Extract normalized expression matrix
+exprMat <- GetAssayData(scRNA_T, slot = "data")
+
+# Check dimensions
+dim(exprMat)
+
+# Optional: check sparsity
+exprMat[1:5, 1:5]
+```
+
+```{r}
+grep("^PDCD1$", rownames(exprMat), value = TRUE)
+grep("^CTLA4$", rownames(exprMat), value = TRUE)
+grep("^LAG3$", rownames(exprMat), value = TRUE)
+grep("^TIGIT$", rownames(exprMat), value = TRUE)
+```
+
+# pick the first knockout gene
+
+```{r}
+target.gene <- "PDCD1"
+```
+
+# prepare a smaller matrix for the knockout run
+
+```{r}
+# variable genes for a first test run
+scRNA_T <- FindVariableFeatures(scRNA_T, selection.method = "vst", nfeatures = 1000)
+var.genes <- VariableFeatures(scRNA_T)
+
+# make sure the KO gene is included
+genes.use <- unique(c(var.genes, target.gene))
+
+# normalized matrix, genes x cells
+exprMat_knk <- GetAssayData(scRNA_T, layer = "data")[genes.use, ]
+
+dim(exprMat_knk)
+target.gene %in% rownames(exprMat_knk)
+```
+
+# run scTenifoldKnk
+
+countMatrix: gene-by-cell expression matrix (normalized Seurat data)
+
+qc = FALSE: skip internal preprocessing since data is already normalized
+
+gKO: specifies the target gene for virtual knockout (e.g., PDCD1)
+
+Network construction:
+nc_nNet: number of networks built for robustness
+nc_nCells: number of cells sampled per network to reduce bias and computation
+nc_nComp: number of principal components capturing gene–gene variation
+
+These parameters control how the gene network is built repeatedly from small, simplified samples of cells to make it more reliable and less noisy.
+
+Network denoising:
+td_K: tensor decomposition rank controlling smoothing vs detail
+Network comparison:
+ma_nDim: dimensionality for manifold alignment between WT and KO networks
+
+Performance:
+nCores: number of CPU cores for parallel computation
+Overall workflow:
+build gene regulatory networks
+denoise networks
+simulate gene knockout
+align WT vs KO networks
+compute perturbation scores (Z-scores, p-values) to identify affected genes
+
+
+```{r}
+set.seed(123)
+
+ko_pdcd1 <- scTenifoldKnk(
+  countMatrix = exprMat_knk,
+  qc = FALSE,
+  gKO = target.gene,
+  nc_nNet = 10,
+  nc_nCells = 500,
+  nc_nComp = 3,
+  td_K = 3,
+  ma_nDim = 2,
+  nCores = 4
+)
+```
+# Each row = a gene affected by PDCD1 knockout
+```{r}
+head(ko_pdcd1$diffRegulation)
+```
+
+```{r}
+ko_pdcd1$diffRegulation %>%
+  dplyr::arrange(desc(Z)) %>%
+  head(20)
+```
+# Visualize 
+
+
+## plot top 20 genes by Z-score
+
+```{r}
+df_KO <- ko_pdcd1$diffRegulation
+
+df_top20 <- df_KO %>%
+  arrange(desc(Z)) %>%
+  head(20) %>%
+  mutate(
+    neg_log10_pval = -log10(p.adj),
+    neg_log10_pval = ifelse(is.infinite(neg_log10_pval), max(neg_log10_pval[is.finite(neg_log10_pval)]), neg_log10_pval),
+    neg_log10_pval = ifelse(is.na(neg_log10_pval), 0, neg_log10_pval),
+    gene = factor(gene, levels = rev(gene))
+  )
+
+head(df_top20)
+```
+
+```{r}
+p <- ggplot(df_top20, aes(x = Z, y = gene)) +
+  geom_bar(
+    aes(fill = neg_log10_pval),
+    stat = "identity",
+    width = 0.7,
+    alpha = 0.8
+  ) +
+  geom_text(
+    aes(label = sprintf("%.2f", Z)),
+    hjust = -0.2,
+    size = 3.5,
+    fontface = "bold"
+  ) +
+  scale_fill_gradient(
+    low = "lightblue",
+    high = "darkblue",
+    name = "-log10(p.adj)",
+    na.value = "lightgrey"
+  ) +
+  labs(
+    x = "Z-score (perturbation strength)",
+    y = "Gene",
+    title = "Top 20 Genes Affected by PDCD1 KO"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(hjust = 0.5, face = "bold", size = 16),
+    axis.title = element_text(size = 14, face = "bold"),
+    axis.text = element_text(size = 12),
+    axis.text.y = element_text(face = "italic"),
+    legend.position = "top"
+  ) +
+  expand_limits(x = max(df_top20$Z) * 1.2)
+
+p
+```
+
+```{r}
+pdf("PDCD1_top20_barplot.pdf", width = 8, height = 6)
+
+p
+
+dev.off()
+```
+## Dotplot
+
+```{r}
+library(ggrepel)
+
+df <- ko_pdcd1$diffRegulation
+
+# compute -log10 adjusted p-value
+df$log_pval <- -log10(df$p.adj)
+
+# select genes to label
+label_genes <- df %>%
+  dplyr::filter(abs(Z) > 2 & p.adj < 0.01)
+
+# plot
+ggplot(df, aes(x = Z, y = log_pval)) +
+  geom_point(alpha = 0.5) +
+  geom_hline(yintercept = -log10(0.05), linetype = "dashed", color = "red") +
+  geom_vline(xintercept = 2, linetype = "dashed", color = "blue") +
+  geom_text_repel(data = label_genes,
+                  aes(label = gene),
+                  size = 3,
+                  max.overlaps = 50) +
+  labs(title = "PDCD1 KO: Network Perturbation",
+       x = "Z-score",
+       y = "-log10(adj p-value)") +
+  theme_classic()
+```
+The plot shows the results of the PDCD1 knockout simulation, where each point represents a gene and its response to the perturbation; genes on the right side (high Z-score) are strongly affected by PDCD1, and those higher on the plot (high −log10 adjusted p-value) are statistically significant, with the most important genes appearing in the top-right region, such as PDCD1 itself, FOSB, JUNB, and IL7R, indicating that PDCD1 primarily influences T cell activation and survival pathways, while most other genes remain unaffected, suggesting a specific and targeted regulatory role rather than a global effect.
+
+## KO-centered network
+
+```{r}
+# KO-centered network for your PDCD1 result
+plotKO(
+  X = ko_pdcd1,
+  gKO = "PDCD1",
+  annotate = FALSE,
+  q = 0.99
+)
+```
+红色线条:权重W为正数，表示正向调控/激活关系，基因A → 促进/激活 → 基因B；
+
+蓝色线条:权重W为负数，表示负向调控/抑制关系，基因A → 抑制/下调 → 基因B；
+
+
+```{r}
+igraph::igraph_options(edge.curved = 0.9)
+```
+
+```{r}
+plotKO(
+  X = ko_pdcd1,
+  gKO = "PDCD1",
+  annotate = FALSE,
+  q = 0.995   # stricter → fewer overlapping edges
+)
+```
+

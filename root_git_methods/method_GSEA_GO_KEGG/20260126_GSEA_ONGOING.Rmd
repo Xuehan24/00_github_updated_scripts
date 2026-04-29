@@ -1,0 +1,2759 @@
+---
+title: "MASTER MULTIFUNCTIONAL GSEA / GO / KEGG SCRIPT"
+author: "Xuehan Li"
+date: "2026-01-04"
+output: html_document
+---
+
+- Seurat-based or CSV-based DEG
+- Mouse / Human safe
+- Volcano + GSEA + WikiPathways + IFNG deep dive
+- No large functions
+
+# GLOBAL PARAMETERS
+
+```{r}
+# =========================
+# 1) PARAMETERS (preset here)
+# =========================
+SPECIES <- "mouse"   # "mouse" or "human"
+
+INPUT_MODE <- "seurat_treatment"
+# options:
+#   "seurat_treatment"  (RT_Bi_PD1 vs RT_PD1)
+#   "seurat_cluster"
+#   "csv_deg"
+
+TARGET_CLUSTER <- "Isg15_Macrophages"
+GROUP_VAR <- "type"
+GROUP_1 <- "RT_Bi_PD1"
+GROUP_2 <- "RT_PD1"
+
+RUN_VOLCANO      <- TRUE
+RUN_GSEA_C2      <- TRUE
+RUN_HALLMARK     <- TRUE
+RUN_WIKIPATHWAY  <- TRUE
+
+OUT_PREFIX <- "Isg15_RT_Bi_PD1_vs_RT_PD1"
+```
+
+# PACKAGES 
+
+```{r, warning=FALSE}
+
+library(Seurat)
+library(dplyr)
+library(ggplot2)
+library(clusterProfiler)
+library(enrichplot)
+library(msigdbr)
+library(DOSE)
+library(GO.db)
+library(stringr)
+
+```
+# SPECIES MAPPING
+
+```{r}
+
+if (SPECIES == "mouse") {
+  OrgDb        <- org.Mm.eg.db
+  msig_species <- "Mus musculus"
+  kegg_org     <- "mmu"
+} else if (SPECIES == "human") {
+  OrgDb        <- org.Hs.eg.db
+  msig_species <- "Homo sapiens"
+  kegg_org     <- "hsa"
+} else {
+  stop("SPECIES must be 'mouse' or 'human'")
+}
+
+cat("Running analysis for:", msig_species, "\n")
+
+```
+# OUTPUT STRUCTURE
+
+```{r}
+
+dir.create("Results", showWarnings = FALSE)
+dir.create("Volcano", showWarnings = FALSE)
+dir.create("GSEA", showWarnings = FALSE)
+dir.create("GO", showWarnings = FALSE)
+dir.create("KEGG", showWarnings = FALSE)
+
+```
+
+
+# INPUT DATA
+
+```{r}
+sce.isg15 <- readRDS(
+  "/mnt/home/lixuehan/Sce_Project/GJ24541/V3_Analysis/04_Macro/sce.isg15.rds"
+)
+```
+
+
+# DEG GENERATION 
+
+```{r, warning=FALSE}
+if (INPUT_MODE == "seurat_treatment") {
+
+  sce_compare <- subset(
+    sce.isg15,
+    subset = !!as.name(GROUP_VAR) %in% c(GROUP_1, GROUP_2)
+  )
+
+  Idents(sce_compare) <- GROUP_VAR
+
+  deg_results <- FindMarkers(
+    sce_compare,
+    ident.1 = GROUP_1,
+    ident.2 = GROUP_2,
+    min.pct = 0,
+    logfc.threshold = 0,
+    test.use = "wilcox"
+  )
+
+  deg_results$gene <- rownames(deg_results)
+
+} else {
+  stop("Other modes not implemented yet")
+}
+
+write.csv(
+  deg_results,
+  file = file.path("Results", paste0(OUT_PREFIX, "_DEG.csv")),
+  row.names = FALSE
+)
+```
+
+
+# VOLCANO (OPTIONAL MODULE)
+
+```{r}
+# ==========================================================
+# VOLCANO PLOT PARAMETERS
+# ==========================================================
+
+RUN_VOLCANO      <- TRUE     # master switch
+VOLCANO_P_ADJ    <- 0.05     # adjusted p-value cutoff
+VOLCANO_LFC      <- 0.5      # log2FC cutoff
+VOLCANO_TOP_N    <- 20       # number of genes to label
+
+VOLCANO_COLORS <- c(
+  "UP"      = "#D62728",     # red
+  "DOWN"    = "#1F77B4",     # blue
+  "NOT SIG" = "grey70"
+)
+
+VOLCANO_POINT_SIZE <- 1.2
+VOLCANO_ALPHA      <- 0.6
+
+```
+
+
+```{r, warning=FALSE}
+
+if (RUN_VOLCANO) {
+
+  message("Generating volcano plot...")
+
+  # ---- safety checks ----
+  stopifnot(
+    "avg_log2FC" %in% colnames(deg_results),
+    "p_val_adj"  %in% colnames(deg_results),
+    "gene"       %in% colnames(deg_results)
+  )
+
+  # ---- prepare data ----
+  volcano_df <- deg_results |>
+    dplyr::mutate(
+      log10_pval = -log10(p_val_adj),
+      diffexpressed = dplyr::case_when(
+        p_val_adj < VOLCANO_P_ADJ & avg_log2FC >  VOLCANO_LFC  ~ "UP",
+        p_val_adj < VOLCANO_P_ADJ & avg_log2FC < -VOLCANO_LFC  ~ "DOWN",
+        TRUE                                                  ~ "NOT SIG"
+      )
+    )
+
+  # ---- select top genes for labeling ----
+  top_genes <- volcano_df |>
+    dplyr::filter(p_val_adj < VOLCANO_P_ADJ) |>
+    dplyr::arrange(desc(abs(avg_log2FC))) |>
+    head(VOLCANO_TOP_N)
+
+  message("Genes labeled on volcano plot: ", nrow(top_genes))
+
+  # ---- build plot ----
+  volcano_plot <- ggplot(
+    volcano_df,
+    aes(x = avg_log2FC, y = log10_pval, color = diffexpressed)
+  ) +
+    geom_point(
+      size  = VOLCANO_POINT_SIZE,
+      alpha = VOLCANO_ALPHA
+    ) +
+    scale_color_manual(values = VOLCANO_COLORS) +
+    geom_vline(
+      xintercept = c(-VOLCANO_LFC, VOLCANO_LFC),
+      linetype = "dashed",
+      alpha = 0.5
+    ) +
+    geom_hline(
+      yintercept = -log10(VOLCANO_P_ADJ),
+      linetype = "dashed",
+      alpha = 0.5
+    ) +
+    ggrepel::geom_text_repel(
+      data = top_genes,
+      aes(label = gene),
+      size = 3,
+      max.overlaps = VOLCANO_TOP_N
+    ) +
+    theme_minimal(base_size = 12) +
+    labs(
+      title = "RT_Bi_PD1 vs RT_PD1 (Isg15 macrophages)",
+      x = "Log2 fold change",
+      y = "-Log10 adjusted P value",
+      color = "Expression"
+    )
+
+  # ---- save plot ----
+  pdf(
+    file = "Volcano/Volcano_RT_Bi_PD1_vs_RT_PD1_Isg15.pdf",
+    width = 8,
+    height = 8
+  )
+  print(volcano_plot)
+  dev.off()
+
+  message("Volcano plot saved successfully.")
+}
+
+
+```
+# GSEA===========
+
+# GSEA CORE (USED BY ALL MODULES)
+
+```{r}
+m_t2g <- msigdbr(
+  species = msig_species,
+  category = "C2"
+) |> dplyr::select(gs_name, entrez_gene)
+
+set.seed(123)
+gsea_res <- GSEA(
+  geneList = geneList,
+  TERM2GENE = m_t2g,
+  pAdjustMethod = "BH",
+  minGSSize = 15,
+  maxGSSize = 500
+)
+
+gsea_df <- as.data.frame(gsea_res)
+
+write.csv(
+  gsea_df,
+  file = file.path("Results", paste0(OUT_PREFIX, "_GSEA_C2.csv")),
+  row.names = FALSE
+)
+```
+
+# GSEA_C2_plot
+
+```{r}
+
+if (RUN_GSEA_C2) {
+
+  message("Running MSigDB C2 GSEA...")
+
+  # --------------------------------------------------
+  # Create C2 output subfolder
+  # --------------------------------------------------
+  out_dir <- file.path("GSEA", "C2")
+  dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+  # --------------------------------------------------
+  # gsea_res already exists (from earlier step)
+  # --------------------------------------------------
+  gsea_df <- as.data.frame(gsea_res)
+
+  # --------------------------------------------------
+  # Ridge plot (C2)
+  # --------------------------------------------------
+  if (sum(gsea_df$p.adjust < 0.05) > 0) {
+
+    ridge_c2 <- ridgeplot(
+      gsea_res,
+      showCategory = 20,
+      fill = "p.adjust",
+      core_enrichment = TRUE,
+      orderBy = "NES",
+      label_format = 40
+    ) +
+      theme_classic() +
+      ggtitle("GSEA (MSigDB C2)") +
+      theme(axis.text.y = element_text(size = 9))
+
+    ggsave(
+      file.path(out_dir, "C2_ridgeplot.pdf"),
+      ridge_c2,
+      width = 12,
+      height = 10
+    )
+  }
+
+  # --------------------------------------------------
+  # Top UP C2 pathways
+  # --------------------------------------------------
+  up_pathways <- gsea_df |>
+    dplyr::filter(p.adjust < 0.05, NES > 0) |>
+    dplyr::arrange(desc(NES))
+
+  if (nrow(up_pathways) > 0) {
+
+    gseap_up <- gseaplot2(
+      gsea_res,
+      geneSetID = head(up_pathways$ID, 5),
+      title = "Top Upregulated C2 Pathways",
+      pvalue_table = TRUE
+    )
+
+    ggsave(
+      file.path(out_dir, "C2_top_up.pdf"),
+      gseap_up,
+      width = 12,
+      height = 8
+    )
+  }
+
+  # --------------------------------------------------
+  # Top DOWN C2 pathways
+  # --------------------------------------------------
+  down_pathways <- gsea_df |>
+    dplyr::filter(p.adjust < 0.05, NES < 0) |>
+    dplyr::arrange(NES)
+
+  if (nrow(down_pathways) > 0) {
+
+    gseap_down <- gseaplot2(
+      gsea_res,
+      geneSetID = head(down_pathways$ID, 5),
+      title = "Top Downregulated C2 Pathways",
+      pvalue_table = TRUE
+    )
+
+    ggsave(
+      file.path(out_dir, "C2_top_down.pdf"),
+      gseap_down,
+      width = 12,
+      height = 8
+    )
+  }
+
+  # --------------------------------------------------
+  # Save full C2 GSEA table
+  # --------------------------------------------------
+  write.csv(
+    gsea_df,
+    file = file.path(out_dir, "C2_GSEA_full_results.csv"),
+    row.names = FALSE
+  )
+}
+
+
+```
+
+# GSEA Hallmark MSigDB 
+
+```{r}
+
+if (RUN_HALLMARK) {
+
+  message("Running Hallmark GSEA (C2-equivalent workflow)...")
+
+  # --------------------------------------------------
+  # Create Hallmark output subfolder
+  # --------------------------------------------------
+  out_dir <- file.path("GSEA", "Hallmark")
+  dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+  # --------------------------------------------------
+  # Load Hallmark MSigDB gene sets
+  # --------------------------------------------------
+  m_df_h <- msigdbr(
+    species  = msig_species,
+    category = "H"
+  )
+
+  m_t2g_h <- m_df_h |>
+    dplyr::select(gs_name, entrez_gene)
+
+  # --------------------------------------------------
+  # Run GSEA (same parameters as C2)
+  # --------------------------------------------------
+  gsea_h <- GSEA(
+    geneList      = geneList,
+    TERM2GENE     = m_t2g_h,
+    pvalueCutoff  = 0.05,
+    pAdjustMethod = "BH",
+    minGSSize     = 15,
+    maxGSSize     = 500,
+    eps           = 1e-10
+  )
+
+  gsea_h_df <- as.data.frame(gsea_h)
+
+  # --------------------------------------------------
+  # Ridge plot (Hallmark)
+  # --------------------------------------------------
+  if (sum(gsea_h_df$p.adjust < 0.05) > 0) {
+
+    ridge_h <- ridgeplot(
+      gsea_h,
+      showCategory = 20,
+      fill = "p.adjust",
+      core_enrichment = TRUE,
+      orderBy = "NES",
+      label_format = 40
+    ) +
+      theme_classic() +
+      ggtitle("GSEA (Hallmark)") +
+      theme(axis.text.y = element_text(size = 9))
+
+    ggsave(
+      file.path(out_dir, "Hallmark_ridgeplot.pdf"),
+      ridge_h,
+      width = 12,
+      height = 10
+    )
+  }
+
+  # --------------------------------------------------
+  # Top UP Hallmark pathways
+  # --------------------------------------------------
+  up_pathways <- gsea_h_df |>
+    dplyr::filter(p.adjust < 0.05, NES > 0) |>
+    dplyr::arrange(desc(NES))
+
+  if (nrow(up_pathways) > 0) {
+
+    gseap_up <- gseaplot2(
+      gsea_h,
+      geneSetID = head(up_pathways$ID, 5),
+      title = "Top Upregulated Hallmark Pathways",
+      pvalue_table = TRUE
+    )
+
+    ggsave(
+      file.path(out_dir, "Hallmark_top_up.pdf"),
+      gseap_up,
+      width = 12,
+      height = 8
+    )
+  }
+
+  # --------------------------------------------------
+  # Top DOWN Hallmark pathways
+  # --------------------------------------------------
+  down_pathways <- gsea_h_df |>
+    dplyr::filter(p.adjust < 0.05, NES < 0) |>
+    dplyr::arrange(NES)
+
+  if (nrow(down_pathways) > 0) {
+
+    gseap_down <- gseaplot2(
+      gsea_h,
+      geneSetID = head(down_pathways$ID, 5),
+      title = "Top Downregulated Hallmark Pathways",
+      pvalue_table = TRUE
+    )
+
+    ggsave(
+      file.path(out_dir, "Hallmark_top_down.pdf"),
+      gseap_down,
+      width = 12,
+      height = 8
+    )
+  }
+
+  # --------------------------------------------------
+  # Save full Hallmark GSEA table
+  # --------------------------------------------------
+  write.csv(
+    gsea_h_df,
+    file = file.path(out_dir, "Hallmark_GSEA_full_results.csv"),
+    row.names = FALSE
+  )
+}
+
+
+```
+
+# GSEA WikiPathways 
+
+```{r}
+if (RUN_WIKIPATHWAY) {
+
+  message("Running WikiPathways GSEA (C2-equivalent workflow)...")
+
+  # --------------------------------------------------
+  # Create output folder
+  # --------------------------------------------------
+  out_dir <- file.path("GSEA", "WikiPathways")
+  dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+  # --------------------------------------------------
+  # Load WikiPathways gene sets via MSigDB
+  # --------------------------------------------------
+  wp_df <- msigdbr(
+    species     = msig_species,
+    category    = "C2",
+    subcategory = "CP:WIKIPATHWAYS"
+  )
+
+  wp_t2g <- wp_df |>
+    dplyr::select(gs_name, entrez_gene)
+
+  # --------------------------------------------------
+  # Run GSEA (same parameters as C2 / Hallmark)
+  # --------------------------------------------------
+  gsea_wp <- GSEA(
+    geneList      = geneList,
+    TERM2GENE     = wp_t2g,
+    pvalueCutoff  = 0.05,
+    pAdjustMethod = "BH",
+    minGSSize     = 15,
+    maxGSSize     = 500,
+    eps           = 1e-10
+  )
+
+  gsea_wp_df <- as.data.frame(gsea_wp)
+
+  # --------------------------------------------------
+  # Ridge plot
+  # --------------------------------------------------
+  if (sum(gsea_wp_df$p.adjust < 0.05) > 0) {
+
+    wp_ridge <- ridgeplot(
+      gsea_wp,
+      showCategory = 20,
+      fill = "p.adjust",
+      core_enrichment = TRUE,
+      orderBy = "NES",
+      label_format = 40
+    ) +
+      theme_classic() +
+      ggtitle("GSEA (WikiPathways)") +
+      theme(axis.text.y = element_text(size = 9))
+
+    ggsave(
+      file.path(out_dir, "WikiPathways_ridgeplot.pdf"),
+      wp_ridge,
+      width = 12,
+      height = 10
+    )
+  }
+
+  # --------------------------------------------------
+  # Top UP WikiPathways
+  # --------------------------------------------------
+  up_pathways <- gsea_wp_df |>
+    dplyr::filter(p.adjust < 0.05, NES > 0) |>
+    dplyr::arrange(desc(NES))
+
+  if (nrow(up_pathways) > 0) {
+
+    wp_up_plot <- gseaplot2(
+      gsea_wp,
+      geneSetID = head(up_pathways$ID, 5),
+      title = "Top Upregulated WikiPathways",
+      pvalue_table = TRUE
+    )
+
+    ggsave(
+      file.path(out_dir, "WikiPathways_top_up.pdf"),
+      wp_up_plot,
+      width = 12,
+      height = 8
+    )
+  }
+
+  # --------------------------------------------------
+  # Top DOWN WikiPathways
+  # --------------------------------------------------
+  down_pathways <- gsea_wp_df |>
+    dplyr::filter(p.adjust < 0.05, NES < 0) |>
+    dplyr::arrange(NES)
+
+  if (nrow(down_pathways) > 0) {
+
+    wp_down_plot <- gseaplot2(
+      gsea_wp,
+      geneSetID = head(down_pathways$ID, 5),
+      title = "Top Downregulated WikiPathways",
+      pvalue_table = TRUE
+    )
+
+    ggsave(
+      file.path(out_dir, "WikiPathways_top_down.pdf"),
+      wp_down_plot,
+      width = 12,
+      height = 8
+    )
+  }
+
+  # --------------------------------------------------
+  # Save full WikiPathways GSEA table
+  # --------------------------------------------------
+  write.csv(
+    gsea_wp_df,
+    file = file.path(out_dir, "WikiPathways_GSEA_full_results.csv"),
+    row.names = FALSE
+  )
+}
+
+```
+
+# GSEA SUMMARY
+
+Top 5 UP + Top 5 DOWN for C2 / Hallmark / WikiPathways
+
+
+```{r}
+message("Creating TOP UP/DOWN combined GSEA summary table...")
+
+summary_list <- list()
+
+# ------------------------------
+# Helper logic (inline, repeated intentionally)
+# ------------------------------
+
+# ---------- C2 ----------
+if (exists("gsea_res")) {
+
+  c2_df <- as.data.frame(gsea_res)
+
+  c2_up <- c2_df |>
+    dplyr::filter(p.adjust < 0.05, NES > 0) |>
+    dplyr::arrange(desc(NES)) |>
+    head(5) |>
+    dplyr::mutate(direction = "UP", source = "C2")
+
+  c2_down <- c2_df |>
+    dplyr::filter(p.adjust < 0.05, NES < 0) |>
+    dplyr::arrange(NES) |>
+    head(5) |>
+    dplyr::mutate(direction = "DOWN", source = "C2")
+
+  summary_list[["C2"]] <- dplyr::bind_rows(c2_up, c2_down)
+}
+
+# ---------- Hallmark ----------
+if (exists("gsea_h")) {
+
+  h_df <- as.data.frame(gsea_h)
+
+  h_up <- h_df |>
+    dplyr::filter(p.adjust < 0.05, NES > 0) |>
+    dplyr::arrange(desc(NES)) |>
+    head(5) |>
+    dplyr::mutate(direction = "UP", source = "Hallmark")
+
+  h_down <- h_df |>
+    dplyr::filter(p.adjust < 0.05, NES < 0) |>
+    dplyr::arrange(NES) |>
+    head(5) |>
+    dplyr::mutate(direction = "DOWN", source = "Hallmark")
+
+  summary_list[["Hallmark"]] <- dplyr::bind_rows(h_up, h_down)
+}
+
+# ---------- WikiPathways ----------
+if (exists("gsea_wp")) {
+
+  wp_df <- as.data.frame(gsea_wp)
+
+  wp_up <- wp_df |>
+    dplyr::filter(p.adjust < 0.05, NES > 0) |>
+    dplyr::arrange(desc(NES)) |>
+    head(5) |>
+    dplyr::mutate(direction = "UP", source = "WikiPathways")
+
+  wp_down <- wp_df |>
+    dplyr::filter(p.adjust < 0.05, NES < 0) |>
+    dplyr::arrange(NES) |>
+    head(5) |>
+    dplyr::mutate(direction = "DOWN", source = "WikiPathways")
+
+  summary_list[["WikiPathways"]] <- dplyr::bind_rows(wp_up, wp_down)
+}
+
+# ------------------------------
+# Merge and format
+# ------------------------------
+top_gsea_summary <- dplyr::bind_rows(summary_list) |>
+  dplyr::select(
+    source,
+    direction,
+    ID,
+    Description,
+    NES,
+    pvalue,
+    p.adjust,
+    core_enrichment
+  ) |>
+  dplyr::arrange(source, direction, desc(abs(NES)))
+
+# ------------------------------
+# Save
+# ------------------------------
+summary_dir <- file.path("GSEA", "Summary")
+dir.create(summary_dir, showWarnings = FALSE, recursive = TRUE)
+
+write.csv(
+  top_gsea_summary,
+  file = file.path(
+    summary_dir,
+    "GSEA_Top5_UP_Top5_DOWN_C2_Hallmark_WikiPathways.csv"
+  ),
+  row.names = FALSE
+)
+
+message(
+  "Top-pathway summary saved (",
+  nrow(top_gsea_summary),
+  " rows total)"
+)
+
+```
+# GSEA Keyword-agnostic  deep-dive
+
+🔧 Preset parameters
+```{r}
+
+RUN_KEYWORD_DEEP <- TRUE
+
+GSEA_KEYWORD     <- "interferon"     # 🔑 any keyword: "tnf", "nfkb", "cytokine"
+GSEA_SOURCE      <- "WikiPathways"   # "C2", "Hallmark", "WikiPathways"
+KEYWORD_TOP_N    <- 3                # number of pathways to deep-dive
+
+
+```
+
+Keyword-driven deep dive block
+GSEA/
+└── DeepDive/
+    └── WikiPathways_interferon/
+        ├── keyword_matched_pathways.csv
+        ├── GSEA_Type_II_Interferon_Signaling.pdf
+        ├── GSEA_Interferon_Alpha_Beta_Signaling.pdf
+        └── leading_edge_genes.csv
+
+
+
+```{r}
+if (RUN_KEYWORD_DEEP) {
+
+  message("Running keyword-based GSEA deep dive")
+  message("Keyword: ", GSEA_KEYWORD)
+  message("Source: ", GSEA_SOURCE)
+
+  # --------------------------------------------------
+  # Select GSEA result object
+  # --------------------------------------------------
+  if (GSEA_SOURCE == "C2") {
+    gsea_obj <- gsea_res
+  } else if (GSEA_SOURCE == "Hallmark") {
+    gsea_obj <- gsea_h
+  } else if (GSEA_SOURCE == "WikiPathways") {
+    gsea_obj <- gsea_wp
+  } else {
+    stop("GSEA_SOURCE must be: C2 | Hallmark | WikiPathways")
+  }
+
+  gsea_df <- as.data.frame(gsea_obj)
+
+  # --------------------------------------------------
+  # Output directory
+  # --------------------------------------------------
+  out_dir <- file.path(
+    "GSEA",
+    "DeepDive",
+    paste0(GSEA_SOURCE, "_", GSEA_KEYWORD)
+  )
+  dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+  # --------------------------------------------------
+  # Find keyword-matched significant pathways
+  # --------------------------------------------------
+  keyword_hits <- gsea_df |>
+    dplyr::filter(
+      p.adjust < 0.05 &
+        grepl(GSEA_KEYWORD, Description, ignore.case = TRUE)
+    ) |>
+    dplyr::arrange(desc(abs(NES)))
+
+  # Save matched pathways
+  write.csv(
+    keyword_hits,
+    file = file.path(out_dir, "keyword_matched_pathways.csv"),
+    row.names = FALSE
+  )
+
+  if (nrow(keyword_hits) == 0) {
+    message("No significant pathways matched keyword: ", GSEA_KEYWORD)
+  } else {
+
+    # --------------------------------------------------
+    # Select top pathways for deep dive
+    # --------------------------------------------------
+    top_hits <- head(keyword_hits, KEYWORD_TOP_N)
+
+    # --------------------------------------------------
+    # GSEA enrichment plots
+    # --------------------------------------------------
+    for (i in seq_len(nrow(top_hits))) {
+
+      pid  <- top_hits$ID[i]
+      desc <- top_hits$Description[i]
+
+      p <- gseaplot2(
+        gsea_obj,
+        geneSetID = pid,
+        title = paste0(
+          desc,
+          "\nNES = ", round(top_hits$NES[i], 2),
+          ", adj.P = ",
+          format(top_hits$p.adjust[i], scientific = TRUE, digits = 2)
+        ),
+        pvalue_table = TRUE
+      )
+
+      ggsave(
+        filename = file.path(
+          out_dir,
+          paste0(
+            "GSEA_",
+            gsub("[^A-Za-z0-9_]", "_", desc),
+            ".pdf"
+          )
+        ),
+        plot = p,
+        width = 12,
+        height = 8
+      )
+    }
+
+    # --------------------------------------------------
+    # Extract leading-edge genes
+    # --------------------------------------------------
+    le_list <- list()
+
+    for (i in seq_len(nrow(top_hits))) {
+
+      ce <- gsea_obj@result$core_enrichment[
+        match(top_hits$ID[i], gsea_obj@result$ID)
+      ]
+
+      if (!is.na(ce) && nchar(ce) > 0) {
+
+        entrez_ids <- strsplit(ce, "/")[[1]]
+
+        symbols <- mapIds(
+          OrgDb,
+          keys      = entrez_ids,
+          keytype   = "ENTREZID",
+          column    = "SYMBOL",
+          multiVals = "first"
+        )
+
+        le_list[[top_hits$ID[i]]] <- data.frame(
+          pathway_id   = top_hits$ID[i],
+          pathway_name = top_hits$Description[i],
+          ENTREZID     = entrez_ids,
+          SYMBOL       = symbols,
+          stringsAsFactors = FALSE
+        )
+      }
+    }
+
+    if (length(le_list) > 0) {
+
+      le_df <- dplyr::bind_rows(le_list)
+
+      write.csv(
+        le_df,
+        file = file.path(out_dir, "leading_edge_genes.csv"),
+        row.names = FALSE
+      )
+    }
+  }
+}
+
+```
+
+# GSEA CNETPLOT block
+
+What is a cnetplot (Category–Gene Network plot)?
+
+A cnetplot is a network visualization that shows:
+
+which genes drive which enriched pathways
+
+in your GSEA / enrichment results.
+
+Think of it as answering:
+
+“Which genes are shared between these significant pathways, and in what direction are they changing?”
+
+cnetplot
+⭐ Which genes connect multiple pathways?
+
+
+
+
+Preset parameters
+
+```{r}
+RUN_KEYWORD_CNET <- TRUE
+
+CNET_KEYWORD     <- "interferon"   # 🔑 change freely
+CNET_TOP_N       <- 5              # number of pathways
+CNET_SHOW_GENES  <- TRUE
+
+```
+
+
+```{r}
+# ==========================================================
+# KEYWORD-DRIVEN GSEA CNETPLOT (C2 / Hallmark / WikiPathways)
+# ==========================================================
+
+if (RUN_KEYWORD_CNET) {
+
+  message("Running keyword-driven GSEA cnetplot: ", CNET_KEYWORD)
+
+  # --------------------------------------------------
+  # Choose GSEA result object (priority order)
+  # --------------------------------------------------
+  if (exists("gsea_res")) {
+    gsea_obj <- gsea_res
+    gsea_label <- "C2"
+  } else if (exists("gsea_h")) {
+    gsea_obj <- gsea_h
+    gsea_label <- "Hallmark"
+  } else if (exists("gsea_wp")) {
+    gsea_obj <- gsea_wp
+    gsea_label <- "WikiPathways"
+  } else {
+    stop("No GSEA object found for cnetplot")
+  }
+
+  gsea_df <- as.data.frame(gsea_obj)
+
+  # --------------------------------------------------
+  # Find keyword-matching pathways
+  # --------------------------------------------------
+  keyword_hits <- gsea_df |>
+    dplyr::filter(
+      p.adjust < 0.05,
+      grepl(CNET_KEYWORD, Description, ignore.case = TRUE)
+    ) |>
+    dplyr::arrange(desc(abs(NES)))
+
+  if (nrow(keyword_hits) == 0) {
+    message("No pathways found for keyword: ", CNET_KEYWORD)
+  } else {
+
+    # Select top pathways
+    selected_ids <- head(keyword_hits$ID, CNET_TOP_N)
+
+    # --------------------------------------------------
+    # Output directory
+    # --------------------------------------------------
+    out_dir <- file.path("GSEA", "CNETPLOT", CNET_KEYWORD)
+    dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+    # --------------------------------------------------
+    # Generate cnetplot
+    # --------------------------------------------------
+    cnet_plot <- cnetplot(
+      gsea_obj,
+      showCategory = selected_ids,
+      foldChange   = geneList,
+      categorySize = "pvalue",
+      colorEdge    = TRUE
+    ) +
+      scale_color_gradient2(
+        name = "log2FC",
+        low  = "#2166AC",
+        mid  = "white",
+        high = "#B2182B"
+      ) +
+      ggtitle(
+        paste0(
+          "GSEA cnetplot (", gsea_label, ")\nKeyword: ",
+          CNET_KEYWORD
+        )
+      )
+
+    # --------------------------------------------------
+    # Save PDF
+    # --------------------------------------------------
+    pdf(
+      file = file.path(
+        out_dir,
+        paste0(
+          "GSEA_cnetplot_",
+          gsea_label, "_",
+          CNET_KEYWORD,
+          ".pdf"
+        )
+      ),
+      width  = 18,
+      height = 12
+    )
+
+    print(cnet_plot)
+    dev.off()
+
+    message("cnetplot saved for keyword: ", CNET_KEYWORD)
+  }
+}
+
+```
+## Extract the hub genes 
+
+A hub gene is simply:
+
+A gene that connects to many pathways
+
+
+```{r}
+# ======================================
+# EXTRACT HUB GENES FROM GSEA
+# ======================================
+
+library(dplyr)
+library(tidyr)
+
+# Convert GSEA result to data frame
+gsea_df <- as.data.frame(gsea_res)
+
+# Keep only significant pathways
+gsea_sig <- gsea_df %>%
+  filter(p.adjust < 0.05)
+
+# Expand leading-edge genes
+hub_table <- gsea_sig %>%
+  dplyr::select(ID, Description, core_enrichment) %>%
+  tidyr::separate_rows(core_enrichment, sep = "/") %>%
+  dplyr::rename(ENTREZID = core_enrichment)
+
+
+# Count how often each gene appears
+hub_genes <- hub_table %>%
+  count(ENTREZID, name = "pathway_count") %>%
+  arrange(desc(pathway_count))
+
+head(hub_genes, 10)
+
+```
+
+## Map hub genes back to SYMBOL + log2FC
+
+Pathway count tells you how often a gene is reused across enriched biological programs
+
+Hub genes in cnetplot are not ranked by importance — they are ranked by reuse.
+Biological meaning comes from context, not counts.
+
+```{r}
+# Map ENTREZ → SYMBOL
+hub_genes$SYMBOL <- mapIds(
+  OrgDb,
+  keys      = hub_genes$ENTREZID,
+  column    = "SYMBOL",
+  keytype   = "ENTREZID",
+  multiVals = "first"
+)
+
+# Attach log2FC from geneList
+hub_genes$log2FC <- geneList[hub_genes$ENTREZID]
+
+hub_genes <- hub_genes %>%
+  relocate(SYMBOL, .before = ENTREZID)
+
+head(hub_genes, 10)
+
+```
+
+# Find the driver genes in certain GSEA
+
+```{r}
+pathway_id <- "HOFMANN_MYELODYSPLASTIC_SYNDROM_RISK_UP"
+
+ce <- gsea_res@result$core_enrichment[
+  match(pathway_id, gsea_res@result$ID)
+]
+
+leading_entrez <- strsplit(ce, "/")[[1]]
+
+
+```
+
+safety check
+
+```{r}
+valid_keys <- intersect(
+  leading_entrez,
+  keys(OrgDb, keytype = "ENTREZID")
+)
+
+if (length(valid_keys) == 0) {
+  stop(
+    "No leading-edge ENTREZ IDs match OrgDb. ",
+    "Check SPECIES and GSEA source."
+  )
+}
+
+leading_entrez <- valid_keys
+
+```
+
+```{r}
+# Convert leading-edge ENTREZ IDs to gene symbols
+leading_symbol <- mapIds(
+  OrgDb,                 # 🔑 uses SPECIES preset
+  keys      = leading_entrez,
+  keytype   = "ENTREZID",
+  column    = "SYMBOL",
+  multiVals = "first"
+)
+
+# Clean up
+leading_symbol <- leading_symbol |>
+  na.omit() |>
+  unique()
+
+leading_symbol
+
+
+```
+
+# GO ENRICHMENT (BP / CC / MF / ALL) ========
+
+```{r}
+# ==========================================================
+# GO ENRICHMENT ANALYSIS (BP / CC / MF / ALL)
+# ==========================================================
+
+message("Running GO enrichment analysis...")
+
+# Use ENTREZ IDs from ranked geneList
+ENTREZ_IDS <- names(geneList)
+
+# ----------------------------------------------------------
+# GO enrichment (ALL ontologies)
+# ----------------------------------------------------------
+ego_all <- enrichGO(
+  gene          = ENTREZ_IDS,
+  OrgDb         = OrgDb,
+  keyType       = "ENTREZID",
+  ont           = "ALL",
+  pAdjustMethod = "BH",
+  pvalueCutoff  = 0.05,
+  qvalueCutoff  = 0.2,
+  readable      = TRUE
+)
+
+# Save results
+save(
+  ego_all,
+  file = file.path("GO", paste0(OUT_PREFIX, "_GO_ALL.RData"))
+)
+
+write.csv(
+  ego_all@result,
+  file = file.path("GO", paste0(OUT_PREFIX, "_GO_ALL.csv")),
+  row.names = FALSE
+)
+
+# ----------------------------------------------------------
+# GO barplot
+# ----------------------------------------------------------
+pdf(
+  file = file.path("GO", paste0(OUT_PREFIX, "_GO_barplot.pdf")),
+  width = 10,
+  height = 10
+)
+print(barplot(ego_all, showCategory = 10))
+dev.off()
+
+# ----------------------------------------------------------
+# GO dotplot
+# ----------------------------------------------------------
+pdf(
+  file = file.path("GO", paste0(OUT_PREFIX, "_GO_dotplot.pdf")),
+  width = 10,
+  height = 10
+)
+print(dotplot(ego_all, showCategory = 10))
+dev.off()
+
+# ----------------------------------------------------------
+# GO treeplot (semantic similarity)
+# ----------------------------------------------------------
+ego_sim <- pairwise_termsim(ego_all)
+
+pdf(
+  file = file.path("GO", paste0(OUT_PREFIX, "_GO_treeplot.pdf")),
+  width = 18,
+  height = 10
+)
+print(treeplot(ego_sim, showCategory = 30))
+dev.off()
+
+# ----------------------------------------------------------
+# GO gene–concept network (cnetplot)
+# ----------------------------------------------------------
+pdf(
+  file = file.path("GO", paste0(OUT_PREFIX, "_GO_cnetplot.pdf")),
+  width = 14,
+  height = 12
+)
+print(
+  cnetplot(
+    ego_all,
+    showCategory = 5,
+    foldChange   = geneList,
+    colorEdge    = TRUE
+  )
+)
+dev.off()
+
+# ----------------------------------------------------------
+# GO heatplot
+# ----------------------------------------------------------
+pdf(
+  file = file.path("GO", paste0(OUT_PREFIX, "_GO_heatplot.pdf")),
+  width = 10,
+  height = 8
+)
+print(
+  heatplot(
+    ego_all,
+    foldChange   = geneList,
+    showCategory = 10
+  )
+)
+dev.off()
+
+message("GO enrichment analysis completed.")
+
+
+```
+
+# KEGG=================
+
+```{r}
+# ==========================================================
+# KEGG PATHWAY ENRICHMENT ANALYSIS
+# ==========================================================
+
+message("Running KEGG pathway enrichment analysis...")
+
+# Ensure KEGG output folder exists
+dir.create("KEGG", showWarnings = FALSE)
+
+# Use ENTREZ IDs from ranked geneList
+ENTREZ_IDS <- names(geneList)
+
+# ----------------------------------------------------------
+# Run KEGG enrichment
+# ----------------------------------------------------------
+kk <- enrichKEGG(
+  gene          = ENTREZ_IDS,
+  organism      = kegg_org,     # "mmu" or "hsa"
+  keyType       = "kegg",
+  pvalueCutoff  = 0.05,
+  qvalueCutoff  = 0.2
+)
+
+# Make results readable (convert ENTREZ → SYMBOL)
+kk <- setReadable(
+  kk,
+  OrgDb   = OrgDb,
+  keyType = "ENTREZID"
+)
+
+# Save KEGG results
+save(
+  kk,
+  file = file.path("KEGG", paste0(OUT_PREFIX, "_KEGG.RData"))
+)
+
+write.csv(
+  kk@result,
+  file = file.path("KEGG", paste0(OUT_PREFIX, "_KEGG.csv")),
+  row.names = FALSE
+)
+
+# ----------------------------------------------------------
+# KEGG barplot
+# ----------------------------------------------------------
+pdf(
+  file = file.path("KEGG", paste0(OUT_PREFIX, "_KEGG_barplot.pdf")),
+  width = 10,
+  height = 8
+)
+print(barplot(kk, showCategory = 10))
+dev.off()
+
+# ----------------------------------------------------------
+# KEGG dotplot
+# ----------------------------------------------------------
+pdf(
+  file = file.path("KEGG", paste0(OUT_PREFIX, "_KEGG_dotplot.pdf")),
+  width = 10,
+  height = 8
+)
+print(dotplot(kk, showCategory = 10))
+dev.off()
+
+# ----------------------------------------------------------
+# KEGG gene–concept network (cnetplot)
+# ----------------------------------------------------------
+pdf(
+  file = file.path("KEGG", paste0(OUT_PREFIX, "_KEGG_cnetplot.pdf")),
+  width = 14,
+  height = 12
+)
+print(
+  cnetplot(
+    kk,
+    showCategory = 5,
+    foldChange   = geneList,
+    colorEdge    = TRUE
+  )
+)
+dev.off()
+
+# ----------------------------------------------------------
+# KEGG heatplot (gene-level directionality)
+# ----------------------------------------------------------
+pdf(
+  file = file.path("KEGG", paste0(OUT_PREFIX, "_KEGG_heatplot.pdf")),
+  width = 10,
+  height = 8
+)
+print(
+  heatplot(
+    kk,
+    foldChange   = geneList,
+    showCategory = 10
+  )
+)
+dev.off()
+
+message("KEGG pathway enrichment analysis completed.")
+
+```
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+# Before 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Load packages (except in toolkit)
+
+```{r}
+# Load required libraries
+library(org.Mm.eg.db)
+library(clusterProfiler)
+library(enrichplot)
+library(msigdbr)
+library(DOSE)
+library(ggplot2)
+library(dplyr)
+library(stringr)
+
+
+
+```
+
+# Load the seurat object 
+```{r}
+sce.isg15 <- readRDS("/mnt/home/lixuehan/Sce_Project/GJ24541/V3_Analysis/04_Macro/sce.isg15.rds")
+
+```
+
+```{r}
+sce.isg15
+```
+# Creating the output subfolders
+
+```{r}
+# Check current working directory (notebook location)
+getwd()
+```
+# Global parameters 
+
+## Species
+
+```{r}
+
+SPECIES <- "mouse"   # options: "human" or "mouse"
+
+```
+
+STEP: Map species → OrgDb / msigdbr / KEGG codes
+
+```{r}
+# STEP: Species-dependent configuration
+
+if (SPECIES == "human") {
+  OrgDb        <- org.Hs.eg.db
+  msig_species <- "Homo sapiens"
+  kegg_org     <- "hsa"
+} else if (SPECIES == "mouse") {
+  OrgDb        <- org.Mm.eg.db
+  msig_species <- "Mus musculus"
+  kegg_org     <- "mmu"
+} else {
+  stop("SPECIES must be 'human' or 'mouse'")
+}
+
+cat("Running analysis for:", msig_species, "\n")
+
+```
+
+```{r}
+# Create output subdirectories relative to the current directory
+subdirs <- c("GSEA", "GO", "KEGG", "Results", "Volcano")
+for (subdir in subdirs) {
+  dir.create(subdir, showWarnings = FALSE)
+}
+
+```
+
+# STEP: Generate DEG results and save 
+from sce.isg15 using type as treatment
+
+Compute differential expression between treatment groups stored in type, then prepare it for GSEA.
+
+```{r}
+table(sce.isg15$type)
+```
+
+
+```{r}
+# ----------------------------------------------------------#
+# Step 1: Find DEGs between RT_Bi_PD1 vs RT_PD1 (Isg15 object)
+# ----------------------------------------------------------#
+
+# Subset the two treatments
+sce_compare <- subset(
+  sce.isg15,
+  subset = type %in% c("RT_Bi_PD1", "RT_PD1")
+)
+
+# Set identities
+Idents(sce_compare) <- "type"
+
+# Differential expression
+deg_results <- FindMarkers(
+  object = sce_compare,
+  ident.1 = "RT_Bi_PD1",
+  ident.2 = "RT_PD1",
+  min.pct = 0,          # keep all genes for GSEA
+  logfc.threshold = 0, # no pre-filtering
+  test.use = "wilcox"
+)
+
+# Add gene names
+deg_results$gene <- rownames(deg_results)
+
+# Reorder columns
+deg_results <- deg_results[, c(
+  "gene", "p_val", "avg_log2FC", "pct.1", "pct.2", "p_val_adj"
+)]
+
+# Sort by adjusted p-value (for reporting only)
+deg_results <- deg_results[order(deg_results$p_val_adj), ]
+
+cat("DEG analysis complete!\n")
+cat("Total genes:", nrow(deg_results), "\n")
+cat("Significant (adj p < 0.05):", sum(deg_results$p_val_adj < 0.05), "\n")
+
+```
+
+```{r}
+
+# Save full DEG table
+write.csv(
+  deg_results,
+  file = file.path("Results", "DEG_RT_Bi_PD1_vs_RT_PD1_Isg15.csv"),
+  row.names = FALSE
+)
+
+# Save top up / down genes (for reporting)
+top_up <- head(deg_results[deg_results$avg_log2FC > 0, ], 20)
+top_down <- head(deg_results[deg_results$avg_log2FC < 0, ], 20)
+
+write.csv(
+  rbind(top_up, top_down),
+  file = file.path("Results", "DEG_top40_RT_Bi_PD1_vs_RT_PD1_Isg15.csv"),
+  row.names = FALSE
+)
+
+cat("DEG result files saved.\n")
+```
+
+# STEP: Volcano plot (same logic, GSEA-safe)
+
+```{r}
+# ----------------------------------------------------------#
+# Step 4: Volcano plot
+# ----------------------------------------------------------#
+
+# Prepare data
+deg_results$log10_pval <- -log10(deg_results$p_val_adj)
+deg_results$diffexpressed <- "NOT SIG"
+
+deg_results$diffexpressed[
+  deg_results$p_val_adj < 0.05 & deg_results$avg_log2FC > 0.5
+] <- "UP"
+
+deg_results$diffexpressed[
+  deg_results$p_val_adj < 0.05 & deg_results$avg_log2FC < -0.5
+] <- "DOWN"
+
+# Select top genes for labeling
+top_genes <- deg_results |>
+  dplyr::filter(p_val_adj < 0.05) |>
+  dplyr::arrange(desc(abs(avg_log2FC))) |>
+  head(20)
+
+# Volcano plot
+volcano_plot <- ggplot(
+  deg_results,
+  aes(x = avg_log2FC, y = log10_pval, color = diffexpressed)
+) +
+  geom_point(alpha = 0.6, size = 1.2) +
+  scale_color_manual(
+    values = c("UP" = "red", "DOWN" = "blue", "NOT SIG" = "grey70")
+  ) +
+  geom_vline(xintercept = c(-0.5, 0.5), linetype = "dashed", alpha = 0.5) +
+  geom_hline(yintercept = -log10(0.05), linetype = "dashed", alpha = 0.5) +
+  theme_minimal() +
+  labs(
+    title = "RT_Bi_PD1 vs RT_PD1 (Isg15 macrophages)",
+    x = "Log2 fold change",
+    y = "-Log10 adjusted P value",
+    color = "Expression"
+  ) +
+  ggrepel::geom_text_repel(
+    data = top_genes,
+    aes(label = gene),
+    size = 3,
+    max.overlaps = 20
+  )
+
+# Save plot
+pdf(
+  file = file.path("Volcano", "Volcano_RT_Bi_PD1_vs_RT_PD1_Isg15.pdf"),
+  width = 8,
+  height = 8
+)
+print(volcano_plot)
+dev.off()
+
+cat("Volcano plot saved.\n")
+
+```
+
+# STEP: Data preparation for GSEA (final, cleaned)
+
+Generate a ranked gene list from deg_results, convert to Entrez IDs, and save it for GSEA.
+
+```{r}
+geneList <- entrez_ranked
+```
+
+```{r}
+
+cat("=== DATA PREPARATION FOR GSEA ===\n")
+
+# Remove genes with NA logFC
+deg_gsea <- deg_results[!is.na(deg_results$avg_log2FC), ]
+
+# Resolve duplicated gene symbols (keep strongest effect)
+deg_gsea <- deg_gsea[order(-abs(deg_gsea$avg_log2FC)), ]
+deg_gsea <- deg_gsea[!duplicated(deg_gsea$gene), ]
+
+# Create ranked vector (SYMBOL-based)
+gene_list <- deg_gsea$avg_log2FC
+names(gene_list) <- deg_gsea$gene
+gene_list <- sort(gene_list, decreasing = TRUE)
+
+cat("Genes in SYMBOL-ranked list:", length(gene_list), "\n")
+cat("log2FC range:", range(gene_list), "\n")
+
+# -----------------------------------------------------------
+# Convert SYMBOL → ENTREZ (mouse)
+# -----------------------------------------------------------
+
+gene_entrez <- bitr(
+  names(gene_list),
+  fromType = "SYMBOL",
+  toType   = "ENTREZID",
+  OrgDb    = org.Mm.eg.db
+)
+
+# Merge ranking with Entrez IDs
+ranked_df <- data.frame(
+  SYMBOL = names(gene_list),
+  Log2FC = gene_list
+) |>
+  dplyr::inner_join(gene_entrez, by = "SYMBOL") |>
+  dplyr::distinct(ENTREZID, .keep_all = TRUE)
+
+# Create final ENTREZ-ranked vector
+entrez_ranked <- ranked_df$Log2FC
+names(entrez_ranked) <- ranked_df$ENTREZID
+entrez_ranked <- sort(entrez_ranked, decreasing = TRUE)
+
+cat("Genes after Entrez conversion:", length(entrez_ranked), "\n")
+
+# Save ranked list
+write.csv(
+  ranked_df[, c("ENTREZID", "Log2FC", "SYMBOL")],
+  file = "Results/ranked_gene_list_RT_Bi_PD1_vs_RT_PD1.csv",
+  row.names = FALSE
+)
+
+```
+# STEP: GSEA analysis (MSigDB C2, mouse)
+
+```{r}
+
+# STEP: GSEA visualizations
+
+cat("\n=== CREATING GSEA PLOTS ===\n")
+
+# STEP: GSEA ridge plot (overview of top pathways)
+
+if (sum(gsea_df$p.adjust < 0.05) > 0) {
+
+  ridge_plot <- ridgeplot(
+    gsea_res,
+    showCategory = 20,      # show more obvious pathways
+    fill = "p.adjust",
+    core_enrichment = TRUE,
+    label_format = 40,
+    orderBy = "NES"
+  ) +
+    ggtitle("GSEA: RT_Bi_PD1 vs RT_PD1 Macrophages") +
+    theme_classic() +
+    theme(
+      plot.title = element_text(hjust = 0.5, face = "bold"),
+      axis.text.y = element_text(size = 10)
+    )
+
+  ggsave(
+    filename = "GSEA/GSEA_ridge_plot_top_pathways.pdf",
+    plot = ridge_plot,
+    width = 12,
+    height = 10
+  )
+
+  ggsave(
+    filename = "GSEA/GSEA_ridge_plot_top_pathways.png",
+    plot = ridge_plot,
+    width = 12,
+    height = 10,
+    dpi = 300
+  )
+
+  cat("Ridge plot saved\n")
+}
+
+# STEP: GSEA enrichment plots – top positively enriched pathways
+
+up_pathways <- gsea_df |>
+  dplyr::filter(p.adjust < 0.05, NES > 0) |>
+  dplyr::arrange(desc(NES))
+
+if (nrow(up_pathways) > 0) {
+
+  top_up <- head(up_pathways$ID, min(5, nrow(up_pathways)))
+
+  gsea_up_plot <- gseaplot2(
+    gsea_res,
+    geneSetID = top_up,
+    title = "Top Positively Enriched Pathways",
+    color = scales::hue_pal()(length(top_up)),
+    base_size = 11,
+    pvalue_table = TRUE
+  )
+
+  ggsave(
+    filename = "GSEA/GSEA_top_positive_pathways.pdf",
+    plot = gsea_up_plot,
+    width = 12,
+    height = 8
+  )
+
+  cat("Top positive pathways plot saved\n")
+}
+
+# STEP: GSEA enrichment plots – top negatively enriched pathways
+
+down_pathways <- gsea_df |>
+  dplyr::filter(p.adjust < 0.05, NES < 0) |>
+  dplyr::arrange(NES)
+
+if (nrow(down_pathways) > 0) {
+
+  top_down <- head(down_pathways$ID, min(5, nrow(down_pathways)))
+
+  gsea_down_plot <- gseaplot2(
+    gsea_res,
+    geneSetID = top_down,
+    title = "Top Negatively Enriched Pathways",
+    color = scales::hue_pal()(length(top_down)),
+    base_size = 11,
+    pvalue_table = TRUE
+  )
+
+  ggsave(
+    filename = "GSEA/GSEA_top_negative_pathways.pdf",
+    plot = gsea_down_plot,
+    width = 12,
+    height = 8
+  )
+
+  cat("Top negative pathways plot saved\n")
+}
+
+
+```
+
+# STEP: GSEA visualizations
+## GSEA ridge plot (overview, p.adjust encoded by color)
+
+```{r}
+
+if (sum(gsea_df$p.adjust < 0.05) > 0) {
+
+  ridge_plot <- ridgeplot(
+    gsea_res,
+    showCategory = 20,
+    fill = "p.adjust",
+    core_enrichment = TRUE,
+    label_format = 40,
+    orderBy = "NES"
+  ) +
+    scale_fill_gradient(
+      name = "Adjusted p-value",
+      low = "#2166AC",    # strong color = more significant
+      high = "#F7F7F7",   # light color = less significant
+      limits = c(0, 0.05),  # 🔑 normalize to significance range
+      oob = scales::squish # values >0.05 get max color
+    ) +
+    ggtitle("GSEA top20: RT_Bi_PD1 vs RT_PD1 Macrophages") +
+    theme_classic() +
+    theme(
+      plot.title = element_text(hjust = 0.5, face = "bold"),
+      axis.text.y = element_text(size = 10)
+    )
+
+  ggsave(
+    "GSEA/GSEA_ridge_plot.pdf",
+    plot = ridge_plot,
+    width = 12,
+    height = 10
+  )
+
+  cat("Ridge plot saved\n")
+}
+
+```
+## Top pathways plot
+```{r}
+# STEP: GSEA enrichment plots – top upregulated pathways
+
+up_pathways <- gsea_df[gsea_df$NES > 0 & gsea_df$p.adjust < 0.05, ]
+
+if (nrow(up_pathways) > 0) {
+
+  top_up <- head(up_pathways$ID, min(5, nrow(up_pathways)))
+
+  gsea_up_plot <- gseaplot2(
+    gsea_res,
+    geneSetID = top_up,
+    title = "Top Upregulated Pathways in RT_Bi_PD1",
+    color = scales::hue_pal()(length(top_up)),
+    base_size = 11,
+    pvalue_table = TRUE
+  )
+
+  ggsave(
+    filename = "GSEA/GSEA_top_upregulated.pdf",
+    plot = gsea_up_plot,
+    width = 20,
+    height = 8
+  )
+
+  cat("Top upregulated pathways plot saved\n")
+}
+
+# STEP: GSEA enrichment plots – top downregulated pathways
+
+down_pathways <- gsea_df[gsea_df$NES < 0 & gsea_df$p.adjust < 0.05, ]
+
+if (nrow(down_pathways) > 0) {
+
+  top_down <- head(down_pathways$ID, min(5, nrow(down_pathways)))
+
+  gsea_down_plot <- gseaplot2(
+    gsea_res,
+    geneSetID = top_down,
+    title = "Top Downregulated Pathways in RT_Bi_PD1",
+    color = scales::hue_pal()(length(top_down)),
+    base_size = 11,
+    pvalue_table = TRUE
+  )
+
+  ggsave(
+    filename = "GSEA/GSEA_top_downregulated.pdf",
+    plot = gsea_down_plot,
+    width = 20,
+    height = 8
+  )
+
+  cat("Top downregulated pathways plot saved\n")
+}
+```
+## Specific: Hallmark IFN-γ response
+```{r}
+
+# STEP: GSEA enrichment plot – Hallmark IFN-γ response
+
+# Define pathway(s) of interest
+interesting_pathways <- c(
+  "HALLMARK_INTERFERON_GAMMA_RESPONSE"
+)
+
+# Check presence in GSEA results
+found_pathways <- intersect(interesting_pathways, gsea_df$ID)
+
+if (length(found_pathways) > 0) {
+
+  for (pathway in found_pathways) {
+
+    # Extract pathway metadata for clean labeling
+    pathway_info <- gsea_df[gsea_df$ID == pathway, ][1, ]
+
+    specific_plot <- gseaplot2(
+      gsea_res,
+      geneSetID = pathway,
+      title = paste0(
+        pathway_info$Description,
+        "\nNES = ", round(pathway_info$NES, 2),
+        ", adj.P = ", format(pathway_info$p.adjust, scientific = TRUE, digits = 2)
+      ),
+      color = "red",
+      base_size = 11,
+      pvalue_table = TRUE
+    )
+
+    ggsave(
+      filename = paste0(
+        "GSEA/GSEA_",
+        gsub("[^A-Za-z0-9_]", "_", pathway_info$Description),
+        ".pdf"
+      ),
+      plot = specific_plot,
+      width = 20,
+      height = 8
+    )
+  }
+
+  cat("Hallmark IFN-γ pathway plot saved\n")
+
+} else {
+  cat("Hallmark IFN-γ pathway not found in GSEA results\n")
+}
+
+```
+
+
+
+# STEP: Convert SYMBOL to ENTREZ and build ranked geneList (Seurat DEG)
+
+
+```{r}
+# STEP: Convert SYMBOL to ENTREZ and build ranked geneList (Seurat DEG)
+
+# Start from Seurat DEG results
+res1 <- deg_results
+
+# Use Seurat gene column
+res1$SYMBOL <- res1$gene
+
+# Map SYMBOL -> ENTREZID (species via OrgDb)
+res1$ENTREZID <- mapIds(
+  OrgDb,
+  keys      = res1$SYMBOL,
+  column    = "ENTREZID",
+  keytype   = "SYMBOL",
+  multiVals = "first"
+)
+
+# Remove unmapped genes
+res1 <- res1[!is.na(res1$ENTREZID), ]
+
+# Resolve duplicated ENTREZ IDs (keep strongest |logFC|)
+res1 <- res1 |>
+  dplyr::group_by(ENTREZID) |>
+  dplyr::arrange(desc(abs(avg_log2FC))) |>
+  dplyr::slice(1) |>
+  dplyr::ungroup()
+
+# Create ranked gene list (log2FC-based)
+geneList <- res1$avg_log2FC
+names(geneList) <- res1$ENTREZID
+geneList <- sort(geneList, decreasing = TRUE)
+
+# Quick check
+head(geneList)
+
+
+```
+
+# STEP: List MSigDB C2 subcollections (species-aware)
+
+
+```{r}
+library(msigdbr)
+
+# STEP: List MSigDB C2 subcollections (species-aware)
+
+kegg_subcollections <- msigdbr(
+  species  = msig_species,  # was "Homo sapiens"
+  category = "C2"
+) |>
+  dplyr::distinct(gs_subcat)
+
+print(kegg_subcollections)
+
+```
+```{r}
+# STEP: Load MSigDB gene sets (species-aware)
+
+library(msigdbr)
+
+# Use species variable defined earlier (msig_species)
+m_df <- msigdbr(
+  species  = msig_species,   # was "Homo sapiens"
+  category = "H"             # Hallmark
+)
+
+m_df <- msigdbr(
+  species     = msig_species,
+  category    = "C2",
+  subcategory = "CP:WIKIPATHWAYS"
+)
+
+m_df <- msigdbr(
+  species  = msig_species,
+  category = "C2"
+)
+
+# Inspect
+head(m_df)
+
+# TERM2GENE table
+m_t2g <- m_df |> dplyr::select(gs_name, entrez_gene)
+head(m_t2g)
+
+```
+
+
+```{r}
+# STEP: Run GSEA
+
+set.seed(123)
+
+gsea_res <- GSEA(
+  geneList      = geneList,
+  TERM2GENE     = m_t2g,
+  pvalueCutoff  = 0.05,
+  pAdjustMethod = "BH",
+  minGSSize     = 15,
+  maxGSSize     = 500,
+  eps           = 1e-10
+)
+
+head(gsea_res)
+
+```
+
+
+
+```{r}
+# STEP: Extract significant GSEA results
+
+sig_res <- gsea_res@result |>
+  dplyr::filter(p.adjust < 0.05) |>
+  dplyr::arrange(desc(abs(NES)))
+
+head(sig_res$ID)
+
+```
+
+# STEP: Save GSEA dotplot to PDF
+
+```{r}
+
+
+pdf("GSEA/GSEA_dotplot_MSigDB_C2.pdf", width = 10, height = 6)
+
+dotplot(
+  gsea_res,
+  showCategory = 10,
+  color = "p.adjust",
+  split = ".sign",
+  orderBy = "GeneRatio"
+) +
+  facet_grid(. ~ .sign) +
+  ggtitle("Top Enriched Pathways (MSigDB C2)") +
+  scale_color_gradient(low = "red", high = "blue") +
+  theme(
+    axis.text.y = element_text(size = 6),
+    axis.text.x = element_text(size = 8),
+    title = element_text(size = 10)
+  )
+
+dev.off()
+
+
+```
+
+# STEP: Query specific GSEA pathways
+
+```{r}
+# STEP: Query pathways of interest from GSEA results
+
+target_pathway_keyword <- "IFNG"
+
+target_pathways <- gsea_res@result |>
+  dplyr::filter(
+    p.adjust < 0.05,
+    grepl(target_pathway_keyword, Description, ignore.case = TRUE)
+  ) |>
+  dplyr::arrange(desc(NES))
+
+
+print(target_pathways)
+
+
+```
+
+# STEP: GSEA enrichment plot for selected pathway (PDF-safe)
+
+```{r}
+# STEP: GSEA enrichment plot for selected pathway (PDF-safe)
+
+if (nrow(target_pathways) > 0) {
+
+  pathway_info <- target_pathways[3, ] # COULD change the number here 
+
+  gsea_plot <- gseaplot2(
+    gsea_res,
+    geneSetID = pathway_info$ID,
+    title = paste0(
+      pathway_info$Description,
+      "\nNES = ", round(pathway_info$NES, 2),
+      ", p.adjust = ",
+      format(pathway_info$p.adjust, scientific = TRUE, digits = 2)
+    ),
+    color = "red",
+    base_size = 12
+  )
+
+  pdf(
+    file = paste0(
+      "GSEA/GSEA_",
+      gsub("[^A-Za-z0-9_]", "_", pathway_info$Description),
+      ".pdf"
+    ),
+    width = 10,
+    height = 8
+  )
+
+  print(gsea_plot)
+  dev.off()
+}
+
+
+```
+
+# STEP: Plot top significant GSEA pathway (PDF-safe)
+
+```{r}
+# STEP: Plot top significant GSEA pathway (PDF-safe)
+
+# Select the most significant pathway
+top_pathway_id <- sig_res$ID[1]
+top_pathway_desc <- sig_res$Description[1]
+
+# Create GSEA plot
+top_gsea_plot <- gseaplot2(
+  gsea_res,
+  geneSetID = top_pathway_id,
+  title = top_pathway_desc,
+  color = "red",
+  base_size = 12,
+  ES_geom = "line"
+)
+
+# Save to PDF
+pdf(
+  file = paste0(
+    "GSEA/GSEA_top_pathway_",
+    gsub("[^A-Za-z0-9_]", "_", top_pathway_desc),
+    ".pdf"
+  ),
+  width = 10,
+  height = 8
+)
+
+print(top_gsea_plot)
+dev.off()
+
+```
+
+
+# STEP: GSEA CNEPLOT (PDF-safe)
+
+```{r}
+# STEP: GSEA cnetplot (PDF-safe)
+
+cnet_plot <- cnetplot(
+  gsea_res,
+  categorySize = "pvalue",
+  showCategory = 10,
+  foldChange = geneList,
+  colorEdge = TRUE
+) +
+  scale_color_gradient2(
+    name = "Statistic",
+    low = "blue",
+    mid = "white",
+    high = "red"
+  )
+
+pdf(
+  file = "GSEA/GSEA_cnetplot_top10.pdf",
+  width = 20,
+  height = 10
+)
+
+print(cnet_plot)   # 🔑 required for PDF output
+
+dev.off()
+
+```
+
+## Wikipathway
+
+### STEP: Create output subfolder for Wikipathway analyses
+
+```{r}
+out_dir <- file.path("GSEA", "Wikipathway")
+dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+```
+
+
+```{r}
+# STEP: Check WikiPathways supported organisms
+get_wp_organisms()
+
+```
+
+
+### STEP: WikiPathways GSEA ridge plot (overview)
+
+```{r}
+# STEP: WikiPathways GSEA (offline, mouse)
+
+library(msigdbr)
+
+wp_ridge_plot <- ridgeplot(
+  gsea_wp,
+  showCategory = 20,
+  fill = "p.adjust",
+  core_enrichment = TRUE,
+  orderBy = "NES",
+  label_format = 40
+) +
+  scale_fill_gradient(
+    name = "Adjusted p-value",
+    low = "#2166AC",
+    high = "#F7F7F7",
+    limits = c(0, 0.05),
+    oob = scales::squish
+  ) +
+  ggtitle("WikiPathways GSEA (Mouse)") +
+  theme_classic() +
+  theme(
+    plot.title = element_text(hjust = 0.5, face = "bold"),
+    axis.text.y = element_text(size = 10)
+  )
+
+
+```
+```{r}
+ggsave(
+  filename = file.path(out_dir, "WikiPathways_GSEA_ridgeplot.pdf"),
+  plot     = wp_ridge_plot,
+  width    = 12,
+  height   = 10
+)
+
+```
+
+
+
+
+```{r}
+# STEP: WikiPathways GSEA dotplot (PDF-safe)
+
+wp_dotplot <- dotplot(
+  resWP,
+  showCategory = 10,
+  color = "p.adjust",
+  split = ".sign",
+  orderBy = "GeneRatio"
+) +
+  facet_grid(. ~ .sign) +
+  ggtitle("Top Enriched Pathways (WikiPathways)") +
+  scale_color_gradient(low = "red", high = "blue") +
+  theme(
+    axis.text.y = element_text(size = 6),
+    axis.text.x = element_text(size = 8),
+    title = element_text(size = 10)
+  )
+
+pdf(
+  file = "GSEA/GSEA_WikiPathways_dotplot_mouse.pdf",
+  width = 10,
+  height = 6
+)
+
+print(wp_dotplot)
+dev.off()
+
+```
+
+
+### Specific (interferon)
+Purpose:
+Identify, visualize, and extract genes from interferon-related WikiPathways enriched in your dataset
+
+```{r}
+out_dir <- file.path("GSEA", "Interferon_GSEA")
+dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+```
+
+Identify interferon-related WikiPathways
+
+```{r}
+interferon_pathways <- resWP@result |>
+  dplyr::filter(
+    p.adjust < 0.05 &
+      grepl("interferon", Description, ignore.case = TRUE)
+  ) |>
+  dplyr::arrange(desc(NES))
+
+# Save table
+write.csv(
+  interferon_pathways,
+  file = file.path(out_dir, "interferon_pathways_WikiPathways.csv"),
+  row.names = FALSE
+)
+
+head(interferon_pathways)
+
+```
+Select top interferon pathway
+
+```{r}
+target_pathway_id   <- interferon_pathways$ID[1]
+target_pathway_desc <- interferon_pathways$Description[1]
+
+target_pathway_id
+target_pathway_desc
+
+```
+Define interferon-related genes of interest
+
+```{r}
+gene <- c(
+  "Ifng", "Ifngr1", "Ifngr2",
+  "Stat1", "Irf1", "Cxcl9", "Cxcl10", "Cxcl11"
+)
+
+gene <- mapIds(
+  OrgDb,
+  keys      = gene,
+  column    = "ENTREZID",
+  keytype   = "SYMBOL",
+  multiVals = "first"
+)
+
+gene <- gene[!is.na(gene)]
+gene <- setNames(as.character(gene), names(gene))
+
+```
+
+Save GSEA plot with highlighted interferon genes (PDF)
+
+```{r}
+pdf(
+  file = file.path(
+    out_dir,
+    paste0(
+      "gseaNb_",
+      gsub("[^A-Za-z0-9_]", "_", target_pathway_desc),
+      "_SYMBOLS.pdf"
+    )
+  ),
+  width = 10,
+  height = 8
+)
+
+gseaNb(
+  object    = resWP_readable,
+  geneSetID = target_pathway_id,
+  subPlot   = 2,
+  addPval   = TRUE,
+  addGene   = mygene_entrez
+)
+
+dev.off()
+
+```
+List all interferon-related pathways (sanity check)
+
+```{r}
+ifng_rows <- resWP@result |>
+  dplyr::filter(grepl("interferon", Description, ignore.case = TRUE))
+
+ifng_rows[, c("ID", "Description", "NES", "p.adjust")]
+
+```
+Select Type II interferon signaling pathway explicitly
+```{r}
+target_id <- ifng_rows$ID[
+  grepl("type ii", ifng_rows$Description, ignore.case = TRUE)
+][1]
+
+target_id
+
+```
+Extract leading-edge genes for IFNG pathway
+```{r}
+ce <- resWP@result$core_enrichment[
+  match(target_id, resWP@result$ID)
+]
+
+if (is.na(ce) || length(ce) == 0) {
+  stop("No core_enrichment found for this IFNG pathway")
+}
+
+ifng_genes_entrez <- strsplit(ce, "/")[[1]]
+ifng_genes_entrez
+
+```
+Convert IFNG leading-edge genes to symbols
+```{r}
+ifng_genes_symbol <- mapIds(
+  OrgDb,
+  keys      = ifng_genes_entrez,
+  column    = "SYMBOL",
+  keytype   = "ENTREZID",
+  multiVals = "first"
+)
+
+ifng_genes_symbol <- unique(na.omit(ifng_genes_symbol))
+ifng_genes_symbol
+
+```
+Save IFNG leading-edge genes to file
+```{r}
+write.csv(
+  data.frame(
+    ENTREZID = ifng_genes_entrez,
+    SYMBOL   = ifng_genes_symbol
+  ),
+  file = file.path(out_dir, "IFNG_leading_edge_genes_resWP.csv"),
+  row.names = FALSE
+)
+
+```
+
+IFNG pathway GSEA plot
+
+```{r}
+# STEP: Create GSEA enrichment plot for IFNG pathway (WikiPathways)
+
+ifng_plot <- gseaplot2(
+  resWP,
+  geneSetID = target_id,
+  title = resWP@result$Description[
+    match(target_id, resWP@result$ID)
+  ],
+  color = "#B2182B",      # 🔴 red enrichment curve
+  pvalue_table = TRUE
+)
+
+
+```
+
+Save IFNG GSEA plot to PDF
+
+```{r}
+# STEP: Save IFNG GSEA plot (PDF)
+
+pdf(
+  file = file.path(
+    out_dir,
+    paste0(
+      "GSEA_WikiPathways_",
+      gsub(
+        "[^A-Za-z0-9_]",
+        "_",
+        resWP@result$Description[
+          match(target_id, resWP@result$ID)
+        ]
+      ),
+      ".pdf"
+    )
+  ),
+  width = 10,
+  height = 8
+)
+
+print(ifng_plot)
+dev.off()
+
+```
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+### Search interferon-related WikiPathways
+
+```{r}
+
+interferon_pathways <- resWP@result |>
+  dplyr::filter(
+    p.adjust < 0.05 &
+      grepl("interferon", Description, ignore.case = TRUE)
+  ) |>
+  dplyr::arrange(desc(NES))
+
+# Save table
+write.csv(
+  interferon_pathways,
+  file = file.path(out_dir, "interferon_pathways_WikiPathways.csv"),
+  row.names = FALSE
+)
+
+head(interferon_pathways)
+
+```
+
+```{r}
+strsplit(
+  resWP_readable@result$core_enrichment[
+    resWP_readable@result$ID == "WP1253"
+  ],
+  "/"
+)[[1]]
+
+```
+
+### Select top interferon pathway
+
+```{r}
+target_pathway_id   <- interferon_pathways$ID[1]
+target_pathway_desc <- interferon_pathways$Description[1]
+
+target_pathway_id
+target_pathway_desc
+
+```
+### Check the specific genes in this pathway
+
+```{r}
+# your original gene vector (do not rename it)
+gene <- c(
+  "Ifng", "Ifngr1", "Ifngr2",
+  "Stat1", "Irf1", "Cxcl9", "Cxcl10", "Cxcl11"
+)
+
+# convert SYMBOL → ENTREZ (KEEP NAMES)
+gene <- mapIds(
+  OrgDb,
+  keys      = gene,
+  column    = "ENTREZID",
+  keytype   = "SYMBOL",
+  multiVals = "first"
+)
+
+gene <- gene[!is.na(gene)]
+gene <- setNames(as.character(gene), names(gene))
+
+
+```
+
+
+STEP: Save gseaNb plot into the subfolder (PDF)
+
+
+```{r}
+pdf(
+  file = file.path(
+    out_dir,
+    paste0(
+      "gseaNb_",
+      gsub("[^A-Za-z0-9_]", "_", target_pathway_desc),
+      "_SYMBOLS.pdf"
+    )
+  ),
+  width = 10,
+  height = 8
+)
+
+gseaNb(
+  object    = resWP_readable,
+  geneSetID = target_pathway_id,
+  subPlot   = 2,
+  addPval   = TRUE,
+  addGene   = mygene_entrez
+)
+
+dev.off()
+
+```
+
+
+```{r}
+ifng_rows <- resWP@result |>
+  dplyr::filter(grepl("interferon", Description, ignore.case = TRUE))
+
+ifng_rows[, c("ID", "Description", "NES", "p.adjust")]
+```
+```{r}
+target_id <- ifng_rows$ID[
+  grepl("type ii", ifng_rows$Description, ignore.case = TRUE)
+][1]
+
+target_id
+
+```
+```{r}
+ce <- resWP@result$core_enrichment[
+  match(target_id, resWP@result$ID)
+]
+
+if (is.na(ce) || length(ce) == 0) {
+  stop("No core_enrichment found for this IFNG pathway")
+}
+
+ifng_genes_entrez <- strsplit(ce, "/")[[1]]
+ifng_genes_entrez
+
+```
+```{r}
+ifng_genes_symbol <- mapIds(
+  OrgDb,
+  keys      = ifng_genes_entrez,
+  column    = "SYMBOL",
+  keytype   = "ENTREZID",
+  multiVals = "first"
+)
+
+ifng_genes_symbol <- unique(na.omit(ifng_genes_symbol))
+ifng_genes_symbol
+
+```
+
+```{r}
+write.csv(
+  data.frame(
+    ENTREZID = ifng_genes_entrez,
+    SYMBOL   = ifng_genes_symbol
+  ),
+  file = file.path(out_dir, "IFNG_leading_edge_genes_resWP.csv"),
+  row.names = FALSE
+)
+
+```
+
+
+```{r}
+# STEP: Search interferon-related WikiPathways
+
+interferon_pathways <- resWP@result |>
+  dplyr::filter(
+    p.adjust < 0.05 &
+      grepl("interferon", Description, ignore.case = TRUE)
+  ) |>
+  dplyr::arrange(desc(NES))
+
+head(interferon_pathways)
+
+```
+
+
+```{r}
+target_pathway_id   <- interferon_pathways$ID[1]
+target_pathway_desc <- interferon_pathways$Description[1]
+
+target_pathway_id
+target_pathway_desc
+```
+
+
+
+
+```{r}
+# STEP: gseaNb visualization for interferon-gamma genes (mouse)
+library(GseaVis)
+
+```
+
+
+```{r}
+target_pathway_id
+```
+
+
+```{r}
+pdf(
+  file = paste0(
+    "GSEA/gseaNb_",
+    gsub("[^A-Za-z0-9_]", "_", target_pathway_desc),
+    "_SYMBOLS.pdf"
+  ),
+  width = 10,
+  height = 8
+)
+
+gseaNb(
+  object    = resWP_readable,
+  geneSetID = target_pathway_id,
+  subPlot   = 2,
+  addPval   = TRUE,
+  addGene   = mygene_entrez   # ENTREZ values, SYMBOL names
+)
+
+dev.off()
+
+```
+
+```{r}
+leading_edge_genes <- strsplit(
+  resWP_readable@result$core_enrichment[
+    resWP_readable@result$ID == target_pathway_id
+  ],
+  "/"
+)[[1]]
+
+leading_edge_genes
+
+```
+```{r}
+matched_entrez <- mapIds(
+  OrgDb,
+  keys      = matched_genes,
+  column    = "ENTREZID",
+  keytype   = "SYMBOL",
+  multiVals = "first"
+)
+
+matched_df <- data.frame(
+  gene_symbol = names(matched_entrez),
+  entrez_id   = as.character(matched_entrez),
+  stringsAsFactors = FALSE
+) |>
+  dplyr::filter(!is.na(entrez_id))
+
+```
+
+```{r}
+gene_positions <- matched_df |>
+  dplyr::mutate(
+    rank_position = match(entrez_id, names(geneList)),
+    log2FC        = geneList[entrez_id]
+  )
+
+gene_positions
+
+```
+
+

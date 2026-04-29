@@ -1,0 +1,257 @@
+---
+title: "GJ24141_Generate_Analysed_Cellchat"
+author: "Xuehan Li"
+date: "2025-02-04"
+output: html_document
+---
+# Setup
+
+## Directory
+**This depends one where the notebook is in and it you setwd it only work for specific code chunks, so for notebook setting directory is simple just put the notebook in that directory**
+```{r}
+getwd()
+```
+
+
+## Prepare the Seurat object 
+
+### Load the original object
+```{r}
+sce_tumor_only <- read_rds("/mnt/home/lixuehan/Sce_Project/20260423_jiang_vasculogenic/GSE138709/03_VM_score/sce_tumorOnly_VMsplit_malignant.rds")
+```
+
+```{r}
+sce <- sce_tumor_only
+```
+
+```{r}
+table(sce$cell_type_vm)
+```
+```{r}
+Idents(sce) <- sce$cell_type_vm
+```
+
+## Load the packages
+
+```{r}
+required_pkgs <- c(
+  "Seurat", "dplyr", "tidyr", "tibble",
+  "CellChat", "future",
+  "ggplot2", "patchwork", "pheatmap",
+  "ComplexHeatmap", "circlize",
+  "uwot", "NMF", "ggalluvial",
+  "scales", "grid", "gridExtra"
+)
+
+missing_pkgs <- required_pkgs[!sapply(required_pkgs, requireNamespace, quietly = TRUE)]
+
+if (length(missing_pkgs) > 0) {
+  stop("Missing required packages: ", paste(missing_pkgs, collapse = ", "))
+}
+
+invisible(lapply(required_pkgs, library, character.only = TRUE))
+
+``` 
+
+
+
+```{r}
+table(Idents(sce))
+```
+
+
+# STEP: Subset the cells
+
+
+
+```{r}
+colnames(sce@meta.data)
+```
+## Clean this object to only sub cluster names 
+
+
+!!! Do not run when this with *one subcluster-type is 0 cells inside* which cause the factor problem NC Bi_PD1 RT_PD1 RT_Bi_PD1 Tumor cells 19201 17744 17306 13893 Macrophages 6052 9218 9348 9288 CAF 1636 1847 310 489 T cells 1365 1722 695 261 Fibroblasts 62 41 571 359 DCs 157 125 10 9 B cells 86 132 5 0 Do not run object like this
+
+**Because of it have 0 cell in one type this would cause error**
+
+
+### Subset the object to 7000 cells
+```{r}
+source("/mnt/home/lixuehan/00_github_updated_scripts/root_git_functions/subset_seurat_proportional.R")
+```
+
+
+```{r}
+cat("Creating proportional subset with all clusters...\n")
+sce.subset <- subset_seurat_proportional(seurat_obj = sce,
+                                         target_cells = 6000,
+                                         min_cluster_size = 1200)
+```
+
+```{r}
+colnames(sce@meta.data)
+```
+```{r}
+sce$cell_type <- sce$cell_type_vm
+```
+
+```{r}
+table(sce$cell_type)
+```
+## Filter the cell type less than 50 
+
+```{r}
+cell_counts <- table(sce$cell_type)
+
+keep_types <- names(cell_counts[cell_counts >= 50])
+keep_types
+```
+```{r}
+sce_filtered_final <- subset(sce, subset = cell_type %in% keep_types)
+```
+
+
+```{r}
+saveRDS(sce_filtered_final,
+        file = "sce_cellchat.rds")
+```
+ 
+```{r}
+sce.subset <- read_rds("/mnt/home/lixuehan/Sce_Project/20260423_jiang_vasculogenic/GSE138709/04_cellchat/sce_cellchat.rds")
+```
+
+```{r}
+sce <- sce_filtered_final
+```
+
+# Create the Cellchat object
+
+```{r}
+# Crea`Idents<-`()# Create CellChat object using Idents
+cellchat_cellchat <- createCellChat(object = sce, # Do not change it here 
+                                    group.by = "cell_type",  
+                                    assay = "RNA")
+
+cellchat <- cellchat_cellchat
+
+cellchat
+```
+Check group levels
+
+```{r}
+table(cellchat@idents)
+
+```
+
+!!! concern about is it human or mice 
+```{r}
+### ===============================
+### CellChat database setup
+### ===============================
+
+cellchat_db <- CellChatDB.human
+showDatabaseCategory(cellchat_db)
+
+cellchat_db_subset <- subsetDB(
+  cellchat_db,
+  search = "Secreted Signaling",
+  key = "annotation"
+)
+
+```
+
+```{r}
+cellchat@DB <- cellchat_db_subset
+```
+
+```{r}
+names(cellchat@DB)
+```
+```{r}
+### ===============================
+### Run CellChat (all cell types together)
+### ===============================
+
+future::plan("sequential")
+
+## -------------------------------
+## Assign CellChat database
+## -------------------------------
+cellchat@DB <- cellchat_db_subset
+
+## -------------------------------
+## Subset signaling genes
+## -------------------------------
+cellchat <- subsetData(cellchat)
+
+## -------------------------------
+## Safety guard
+## -------------------------------
+if (is.null(cellchat@data.signaling) ||
+    nrow(cellchat@data.signaling) == 0) {
+  stop("No signaling genes after subsetting")
+}
+
+## -------------------------------
+## Overexpression analysis
+## -------------------------------
+cellchat <- identifyOverExpressedGenes(cellchat)
+
+cellchat <- identifyOverExpressedInteractions(cellchat)
+```
+CellChat has identified 775 ligand–receptor (LR) pairs that:
+
+are expressed in your data
+show significant variation between cell types
+pass filtering for downstream communication analysis
+
+
+```{r}
+cellchat <- computeCommunProb(
+  cellchat,
+  type = "triMean"
+)
+
+cellchat <- filterCommunication(
+  cellchat,
+  min.cells = 10
+)
+```
+```{r}
+cellchat <- computeCommunProbPathway(cellchat)
+
+cellchat <- aggregateNet(cellchat)
+```
+
+```{r}
+cellchat@net$count
+cellchat@net$weight
+```
+
+
+```{r}
+saveRDS(
+  cellchat,
+  file = "cellchat_allCellTypes_VMsplit.rds"
+)
+```
+
+
+```{r}
+### ===============================
+### Final checks & merging
+### ===============================
+
+print("Final check - cell types in first object:")
+print(unique(cellchat@meta$ident))
+```
+
+# Clean up to reopen
+
+```{r}
+dev.off()
+rm(list = ls(all.names = TRUE)) # will clear all objects including hidden objects
+gc() # free up memory and report the memory usage
+cat("\014")
+
+```
